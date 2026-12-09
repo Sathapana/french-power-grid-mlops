@@ -1,0 +1,22 @@
+# Concept Charter: French Power Grid Analytics Warehouse & Live Forecast/Anomaly Service
+
+- **Track**: MLOps
+- **Target Difficulty**: 07/10
+- **Language**: English
+
+## Candidate Comparison Matrix
+
+| Candidate | Primary Open Data Stream | Access & License | Central Methodological Trap | Level 1-3 Headroom | Verdict |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **#1 French Power Grid Analytics Warehouse & Live Forecast/Anomaly Service** | ODRÉ / RTE `eco2mix-national-tr` (15-min), `eco2mix-regional-tr` (1h), consolidated `cons-def` + Météo-France hourly obs + `calendrier.api.gouv.fr` | `OPEN_DATA (Etalab Open Licence 2.0)` | **Vintage/revision leakage & thermosensitivity non-stationarity:** provisional `tr` feeds are retroactively revised in `cons-def`; naive pipelines train on consolidated truth and weather actuals while −1°C winter cold snaps (+2.4 GW) and DST transitions flood false alerts. | L1: Airflow/dbt warehouse + baselines + FastAPI/MLflow; L2: 12-region MinT + LightGBM quantiles + MAPIE + Streamlit; L3: Delayed `cons-def` reconciliation + ACI + Evidently + retraining | **Selected** |
+| **#2 Clinical Trial Accrual, Right-Censored Survival & Operational MLOps Platform** | ClinicalTrials.gov API v2 (`/api/v2/studies`, `/api/v2/version`) | `OPEN_DATA (US Public Domain)` | **Right-censoring & immortal-time bias:** ongoing trials are right-censored and terminated trials face competing risks; naive binary classifiers leak post-start amendments. | L1: Airflow/dbt + Kaplan-Meier; L2: Competing-risk/Cox + MLflow + FastAPI; L3: Amendment drift + Streamlit/Shiny | Deferred / Future Track |
+| **#3 Governed Multi-Agent Regulatory & Security Advisory Harness** | OSV.dev API + EUR-Lex CELLAR SPARQL | `OPEN_DATA (CC BY 4.0 / CC0 / EU Reuse)` | **Indirect prompt injection & judge-bias confounding:** untrusted MCP tool payloads risk OWASP LLM01/LLM06, while naive LLM-as-a-judge evals lack Krippendorff's alpha & bootstrap CIs. | L1: Read-only MCP + BM25 + EU AI Act register; L2: LangGraph + Langfuse + 2 human gates; L3: Red-team guardrail CI | Deferred / Future Track |
+| **#4 Stochastic LLM Visibility & Sequential Experimentation / DOE Workbench** | Wikimedia Pageviews REST API + local open-weights LLM telemetry | `OPEN_DATA (CC0 1.0)` | **Optional stopping (peeking) & clustered variance:** stopping when p < 0.05 inflates false positives; correlated prompt clusters underpower naive sample-size formulas. | L1: Fixed-horizon power/A-B; L2: mSPRT sequential + CUPED + 2^k DOE; L3: FastAPI + MLflow + Streamlit/Shiny | Deferred / Future Track |
+| **#5 Materials & Molecular Property Knowledge Graph + Grounded Scientific API** | COD OPTIMADE API + NOMAD Materials API + PubChem PUG-REST | `OPEN_DATA (CC0 1.0 / CC BY 4.0 / Public Domain)` | **Chemical entity resolution & ungrounded hallucination:** tautomers/polymorphs collapse on naive names/SMILES; text-RAG mixes DFT vs. experimental values. | L1: Oxigraph SPARQL + InChIKey normalization; L2: Graph-featured ML + provenance API; L3: Calibration + crystal explorer | Deferred / Future Track |
+
+## Selected Concept Charter
+
+- **Operational Objective**: Build an automated, end-to-end analytics warehouse and production ML forecasting/monitoring service for the French electricity grid—combining scheduled Airflow/dbt ingestion, MLflow-tracked probabilistic load forecasting and residual anomaly detection, Dockerized FastAPI serving, and an interactive Streamlit/Plotly decision dashboard.
+- **Primary Free-Access Data Stream**: RTE éCO2mix via ODRÉ (`eco2mix-national-tr` at 15-minute cadence and `eco2mix-regional-tr` at hourly cadence across 12 metropolitan regions, plus consolidated `eco2mix-national-cons-def` and `eco2mix-regional-cons-def` since 2012/2013 under `Etalab Open Licence 2.0`), enriched with Météo-France hourly observations (`data.gouv.fr`, `Etalab Open Licence 2.0`) and French Public Holidays (`calendrier.api.gouv.fr`, `Etalab Open Licence 2.0`).
+- **Open-Source Stack**: `Apache Airflow` (`Apache-2.0`), `dbt-core` (`Apache-2.0`), `DuckDB` (`MIT`) / `PostgreSQL` (`PostgreSQL`), `MLflow` (`Apache-2.0`), `FastAPI` (`MIT`), `Nixtla/statsforecast` (`Apache-2.0`), `Nixtla/hierarchicalforecast` (`MIT`), `LightGBM` (`MIT`), `MAPIE` (`BSD-3-Clause`), `Evidently` (`Apache-2.0`), `Streamlit` (`Apache-2.0`), `Plotly` (`MIT`), `Docker`.
+- **Next Skills**: Run `research-data-resources` and `survey-sota-and-references` in parallel.

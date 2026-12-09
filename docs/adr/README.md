@@ -1,0 +1,14 @@
+# Architecture Decision Records
+
+These decisions were settled on 2026-12-09, in a design review that checked the live ODRÉ,
+data.gouv.fr and Open-Meteo APIs. Where they conflict with `docs/framing-dossier.md` or
+`docs/project-brief.md`, **the ADRs win**.
+
+| ADR | Decision |
+|---|---|
+| [0001](0001-snapshot-provisional-data.md) | Snapshot provisional `tr` data into an append-only revision log, from weekend 1 |
+| [0002](0002-day-ahead-30min-grain.md) | Day-ahead forecast issued at D-1 12:00 Paris, 48 half-hour slots |
+| [0003](0003-warehouse-and-orchestration.md) | Postgres + dbt-postgres; Prefect locally; GitHub Actions always-on; one shared CLI |
+| [0004](0004-leakage-policy.md) | Weather and revision leakage: two evaluation tracks, inputs limited to what's known at issue time |
+| [0005](0005-success-bar-and-alerting.md) | Success bar against RTE; alert rule, cooldown, DQ blocking, labelling |
+| [0006](0006-zero-card-hosting.md) | No credit card: GitHub Actions + Hugging Face Hub and a Space; no AWS |

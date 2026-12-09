@@ -1,0 +1,41 @@
+name: collect
+
+# Hourly snapshot of provisional eCO2mix (tr) data into the HF Hub revision log.
+# Cron start times on GitHub often slip 10-30 min; the 7-day lookback means a late or
+# skipped run loses only the timing detail of a revision, never the data itself.
+on:
+  schedule:
+    - cron: "7 * * * *" # off the top of the hour, when GitHub's scheduler is busiest
+  workflow_dispatch:
+    inputs:
+      lookback_hours:
+        description: "Fetch window in hours"
+        default: "168"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: collect
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked --no-dev
+      - name: collect tr revisions
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GRIDCAST_STORE: ${{ vars.GRIDCAST_STORE }}
+          LOOKBACK_HOURS: ${{ inputs.lookback_hours || '168' }}
+        run: |
+          set -o pipefail
+          test -n "$HF_TOKEN" || { echo "::error::HF_TOKEN secret is not set"; exit 1; }
+          test -n "$GRIDCAST_STORE" || { echo "::error::GRIDCAST_STORE variable is not set"; exit 1; }
+          uv run gridcast collect --lookback-hours "$LOOKBACK_HOURS" | tee -a "$GITHUB_STEP_SUMMARY"

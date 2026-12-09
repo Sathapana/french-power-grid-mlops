@@ -1,0 +1,48 @@
+[project]
+name = "gridcast"
+version = "0.1.0"
+description = "French power grid analytics warehouse, day-ahead probabilistic load forecasting and anomaly service (RTE eCO2mix via ODRE)."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+license = { text = "MIT" }
+dependencies = [
+    "httpx>=0.27",
+    "pandas>=2.2",
+    "pyarrow>=17",
+    "typer>=0.12",
+    "huggingface_hub>=0.25",
+    "psycopg[binary]>=3.2",
+]
+
+[project.scripts]
+gridcast = "gridcast.cli:app"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+    "pre-commit>=3.8",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gridcast"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "PD", "DTZ"]
+ignore = []
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "live: hits the real ODRE API (deselected by default; run with -m live)",
+    "postgres: needs a running Postgres at GRIDCAST_PG_DSN",
+]
+addopts = "-m 'not live and not postgres'"
