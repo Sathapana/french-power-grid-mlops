@@ -1,0 +1,39 @@
+name: gridcast
+version: "0.1.0"
+config-version: 2
+profile: gridcast
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+
+vars:
+  # Conservative availability assumption for cons-def values in the honest (as-of) track:
+  # a month's consolidated data is treated as known from the start of month + N (observed
+  # lag about 3 months in 2026-12). Shifting this only affects as_of reconstructions.
+  cons_def_known_after_months: 4
+  # Calendar band baseline: percentile band over the N complete years before the target year.
+  calendar_band_years: 3
+
+models:
+  gridcast:
+    staging:
+      +schema: staging
+      +materialized: view
+    intermediate:
+      +schema: intermediate
+      +materialized: table
+    marts:
+      +schema: marts
+      +materialized: table
+
+seeds:
+  gridcast:
+    +schema: reference
+    french_public_holidays:
+      +column_types:
+        holiday_date: date
+        holiday_name: text

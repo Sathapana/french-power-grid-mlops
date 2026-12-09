@@ -1,0 +1,26 @@
+version: 2
+
+sources:
+  - name: odre
+    description: >
+      RTE eCO2mix via ODRE, loaded by the gridcast CLI. cons_def tables are full-refreshed
+      from bulk exports; tr_revisions tables are the append-only revision log (ADR-0001).
+      All tables are keyed on (region_code, ts_utc) in UTC; region_code 'FR' = national.
+    schema: raw
+    tables:
+      - name: odre_national_cons_def
+        description: Consolidated/definitive national history (2012+), 15-min rows, consumption filled every 30 min.
+      - name: odre_regional_cons_def
+        description: Consolidated/definitive history for the 12 metropolitan regions (2013+), 30-min.
+      - name: odre_national_tr_revisions
+        description: Every distinct published version of national real-time rows, stamped with ingested_at_utc.
+        loaded_at_field: ingested_at_utc
+        freshness:
+          warn_after: {count: 3, period: hour}
+          error_after: {count: 12, period: hour}
+      - name: odre_regional_tr_revisions
+        description: Every distinct published version of regional real-time rows, stamped with ingested_at_utc.
+        loaded_at_field: ingested_at_utc
+        freshness:
+          warn_after: {count: 3, period: hour}
+          error_after: {count: 12, period: hour}

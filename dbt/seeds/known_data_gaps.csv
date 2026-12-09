@@ -1,0 +1,3 @@
+paris_date,region_code,expected_filled_slots,reason,verified_on
+2026-01-01,*,47,"00:00 Paris slot has no consumption in consolidated 2026 data (definitive 2025 / consolidated 2026 boundary), all regions",2026-12-09
+2026-08-23,11,47,"Ile-de-France consumption reported as 0 MW at 18:00 Paris (neighbours ~5,700 MW) in consolidated data; nulled as sentinel",2026-12-09

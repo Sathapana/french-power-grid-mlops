@@ -28,7 +28,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-      - run: uv sync --locked --no-dev
+      - run: uv sync --locked --no-default-groups
       - name: collect tr revisions
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}

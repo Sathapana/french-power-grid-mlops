@@ -24,6 +24,7 @@ jobs:
           --health-timeout 5s --health-retries 10
     env:
       GRIDCAST_PG_DSN: postgresql://gridcast:gridcast@localhost:5432/gridcast
+      GRIDCAST_PG_PORT: "5432" # dbt profile; local compose uses 5433
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -37,3 +38,11 @@ jobs:
         run: uv run pytest
       - name: postgres loader tests
         run: uv run pytest -m postgres
+      # Real-data slice (scripts/make_ci_fixture.py): DST days, known gaps, sentinel,
+      # multi-version tr revisions. Every warehouse test runs against it.
+      - name: load warehouse fixture
+        run: |
+          uv run gridcast load-cons-def --raw-dir tests/fixtures/ci
+          uv run gridcast load-revisions --store local:tests/fixtures/ci/archive
+      - name: dbt build (models + tests)
+        run: uv run gridcast dbt build

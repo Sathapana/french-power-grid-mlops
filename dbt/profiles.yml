@@ -1,0 +1,13 @@
+# Credentials come from env vars; defaults match docker/docker-compose.yml (host port 5433).
+gridcast:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('GRIDCAST_PG_HOST', 'localhost') }}"
+      port: "{{ env_var('GRIDCAST_PG_PORT', '5433') | int }}"
+      user: "{{ env_var('GRIDCAST_PG_USER', 'gridcast') }}"
+      password: "{{ env_var('GRIDCAST_PG_PASSWORD', 'gridcast') }}"
+      dbname: "{{ env_var('GRIDCAST_PG_DB', 'gridcast') }}"
+      schema: analytics
+      threads: 4

@@ -53,6 +53,17 @@ def test_dst_days_have_unique_utc_keys(paris_day, expected_slots):
         assert raw_national(ts)["heure"].duplicated().sum() == 4
 
 
+def test_spring_dst_phantom_rows_prefer_consistent_local_label():
+    # Real cons-def shape, 2026-03-29: two rows per UTC instant, one labelled with the
+    # non-existent local hour 02:xx. File order puts the phantom row last on purpose.
+    ts = pd.DatetimeIndex(["2026-03-29T01:30Z", "2026-03-29T01:30Z"], tz="UTC")
+    raw = raw_national(ts, consommation=[53875.0, 54750.0])
+    raw["heure"] = ["03:30", "02:30"]
+    out = normalize(raw, "national")
+    assert len(out) == 1
+    assert out["consommation"].iloc[0] == 53875.0  # the 03:30 row, not the phantom
+
+
 def test_duplicate_keys_keep_last(quarter_hours):
     ts = quarter_hours("2026-12-09T00:00Z", 2)
     raw = pd.concat([raw_national(ts), raw_national(ts, consommation=[1.0, 2.0])])

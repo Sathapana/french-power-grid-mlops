@@ -1,0 +1,52 @@
+version: 2
+
+models:
+  - name: stg_odre__cons_def
+    description: Consolidated/definitive values at 30-min grain with canonical English measure names and an assumed known_from_utc.
+    data_tests:
+      - unique_combination:
+          columns: [region_code, ts_utc]
+    columns:
+      - name: region_code
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ["FR", "11", "24", "27", "28", "32", "44", "52", "53", "75", "76", "84", "93"]
+      - name: ts_utc
+        data_tests: [not_null]
+      - name: source_vintage
+        data_tests:
+          - accepted_values:
+              values: [consolidated, definitive]
+      - name: consumption_mw
+        data_tests: [positive]
+
+  - name: stg_odre__tr_revisions
+    description: Every distinct published version of provisional real-time values (30-min grain).
+    data_tests:
+      - unique_combination:
+          columns: [region_code, ts_utc, known_from_utc]
+    columns:
+      - name: region_code
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ["FR", "11", "24", "27", "28", "32", "44", "52", "53", "75", "76", "84", "93"]
+      - name: known_from_utc
+        data_tests: [not_null]
+      - name: consumption_mw
+        data_tests: [positive]
+
+  - name: stg_reference__calendar
+    description: Paris civil dates 2012-2031 with day type, holidays and DST shape.
+    columns:
+      - name: paris_date
+        data_tests: [unique, not_null]
+      - name: day_type
+        data_tests:
+          - accepted_values:
+              values: [weekday, weekend, public_holiday]
+      - name: expected_slots
+        data_tests:
+          - accepted_values:
+              values: [46, 48, 50]

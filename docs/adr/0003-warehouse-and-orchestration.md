@@ -29,3 +29,19 @@
   shows the same orchestration skills: schedules, retries, idempotent backfills.
 - With no shared message bus, the local stack reads the archive the GitHub lane writes
   (`gridcast load-revisions --store hf:…`).
+
+## Implementation notes (weekend 2)
+- **Shared job layer:** `gridcast.jobs` is the one implementation of every pipeline step
+  (collect, backfill, loads, holidays, dbt). The CLI, the GitHub Actions jobs and the
+  Prefect flows (`flows/gridcast_flows.py`) only schedule, retry and log those calls.
+- **dbt runs in-process** through `dbtRunner` (`gridcast dbt build ...`), so all three
+  orchestrators use the same project and profile. The profile reads `GRIDCAST_PG_*` env
+  vars.
+- **Prefect schedules** (Europe/Paris):
+  - `ingest` every 15 min: national `tr`, then raw, then the vintage layer (about 90 s);
+  - `warehouse` daily at 06:30: full build + source freshness;
+  - `backfill` on demand.
+- **Prefect server** runs in compose on Postgres (`prefect` database), UI at :4200.
+- **Feature lags** use point-in-time self-joins on `ts_utc - interval`, not `LAG(n)`: the
+  missing autumn hour would shift row offsets. The rolling mean is a RANGE window over
+  `bigint`, because `avg(float8)` has no inverse transition function (185 s → 63 s).

@@ -1,0 +1,18 @@
+version: 2
+
+seeds:
+  - name: french_public_holidays
+    description: Statutory public holidays, metropolitan France (calendrier.api.gouv.fr, Etalab 2.0). Refresh yearly with `gridcast fetch-holidays`.
+    columns:
+      - name: holiday_date
+        data_tests: [unique, not_null]
+  - name: known_data_gaps
+    description: >
+      Allowlist of verified, permanent upstream gaps (per Paris date; region_code '*' = all).
+      Each row needs a reason and a verification date. The slot-count test fails on anything
+      not listed here, so new gaps get investigated, not silently absorbed.
+    config:
+      column_types:
+        paris_date: date
+        expected_filled_slots: int
+        verified_on: date

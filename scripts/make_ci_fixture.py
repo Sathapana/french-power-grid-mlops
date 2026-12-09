@@ -1,0 +1,63 @@
+"""Cut a small real-data fixture for CI's `dbt build` from the local backfill + archive.
+
+Window 2025-12-01 .. now, contiguous across the cons-def -> tr handover (2026-08-31), so
+every warehouse test runs on real data, quirks included:
+  - spring DST 2026-03-29 (cons-def) and autumn DST 2026-10-25 (tr)
+  - the 2026-01-01 empty slot and the Ile-de-France 0 MW sentinel (known_data_gaps)
+  - multi-version tr revisions from several collector runs (as_of leakage test)
+Regions: FR + 11 (Ile-de-France, has the sentinel) + 24, to stay under 1 MB per file.
+
+    uv run python scripts/make_ci_fixture.py [--archive data/archive] [--raw data/raw]
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import pandas as pd
+
+START = pd.Timestamp("2025-12-01", tz="Europe/Paris").tz_convert("UTC")
+REGIONS = {"11", "24"}
+OUT = Path("tests/fixtures/ci")
+KEEP_RAW = [
+    "perimetre", "nature", "date", "heure", "date_heure", "code_insee_region", "libelle_region",
+    "consommation", "prevision_j1", "prevision_j", "fioul", "charbon", "gaz", "thermique",
+    "nucleaire", "eolien", "solaire", "hydraulique", "pompage", "bioenergies", "ech_physiques",
+    "taux_co2",
+]  # fmt: skip
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--raw", type=Path, default=Path("data/raw"))
+    ap.add_argument("--archive", type=Path, default=Path("data/archive"))
+    a = ap.parse_args()
+
+    for key in ("national_cons_def", "regional_cons_def"):
+        df = pd.read_parquet(a.raw / f"{key}.parquet")
+        df = df[df["date_heure"] >= START]
+        if "code_insee_region" in df:
+            df = df[df["code_insee_region"].astype(str).isin(REGIONS)]
+        df = df[[c for c in KEEP_RAW if c in df.columns]]
+        dest = OUT / f"{key}.parquet"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        df.to_parquet(dest, index=False, compression="zstd")
+        print(f"{dest}: {len(df):,} rows, {dest.stat().st_size / 1e3:.0f} kB")
+
+    for key in ("national_tr", "regional_tr"):
+        files = sorted((a.archive / "revisions" / key).rglob("*.parquet"))
+        df = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
+        df = df[df["region_code"].isin({"FR", *REGIONS})]
+        keep = ["region_code", "ts_utc", "nature", "ingested_at_utc"]
+        keep += [c for c in KEEP_RAW if c in df.columns and c not in keep]
+        dest = OUT / "archive" / "revisions" / key / "date=fixture" / "revisions.parquet"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        df[keep].to_parquet(dest, index=False, compression="zstd")
+        runs = df["ingested_at_utc"].nunique()
+        kb = dest.stat().st_size / 1e3
+        print(f"{dest}: {len(df):,} rows from {runs} collector runs, {kb:.0f} kB")
+
+
+if __name__ == "__main__":
+    main()

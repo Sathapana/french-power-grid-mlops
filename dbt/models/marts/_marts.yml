@@ -1,0 +1,29 @@
+version: 2
+
+models:
+  - name: mart_grid_features
+    description: >
+      Day-ahead feature mart (historical track). One row per region and 30-min slot, with
+      calendar context, the issue time of the forecast covering it, and lags that are
+      all available at that issue time.
+    data_tests:
+      - unique_combination:
+          columns: [region_code, ts_utc]
+    columns:
+      - name: issue_at_utc
+        description: D-1 12:00 Europe/Paris for the slot's Paris date D.
+        data_tests: [not_null]
+      - name: slot_of_day
+        description: Half-hour index in the Paris civil day (0-47; repeats on autumn DST days).
+        data_tests: [not_null]
+      - name: rte_forecast_d1_mw
+        description: RTE's published day-ahead forecast. Baseline only, never a model input.
+
+  - name: mart_baselines
+    description: Actual consumption next to the three mandatory zero-ML baselines and their residuals.
+    data_tests:
+      - unique_combination:
+          columns: [region_code, ts_utc]
+    columns:
+      - name: consumption_mw
+        data_tests: [not_null, positive]

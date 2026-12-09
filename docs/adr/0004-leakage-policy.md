@@ -33,3 +33,18 @@
 - The headline numbers come from the honest track, so they look worse than the historical
   backtest. That gap is the trap the project is meant to expose, and it is reported, not
   hidden.
+
+## Implementation notes (weekend 2)
+- **`as_of(relation, t0)`** (`dbt/macros/as_of.sql`) returns, for each key, the version
+  with the latest `known_from_utc <= t0`. It has a hand-built unit test
+  (`assert_as_of_semantics`) and a no-leak/no-stale test on real revisions
+  (`assert_as_of_no_leakage`).
+- **`known_from_utc` for cons-def is an assumption.** RTE doesn't timestamp releases, so a
+  month counts as known from its first day plus `var('cons_def_known_after_months')` = 4
+  (the observed lag is about 3). It only affects as-of reconstructions.
+- **Availability at issue time:** `mart_grid_features` carries `issue_at_utc` (D-1 12:00
+  Paris), and `assert_features_available_at_issue` guards every input.
+- **`prevision_j1`** is kept for baseline comparison only, never as a model input. Its
+  publication time relative to our noon issue isn't documented.
+- **Revisions are real:** 28, then 23, national `tr` rows were revised within hours on
+  2026-12-09.

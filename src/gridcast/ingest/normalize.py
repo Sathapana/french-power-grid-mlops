@@ -46,9 +46,23 @@ def normalize(raw: pd.DataFrame, scope: str) -> pd.DataFrame:
     for c in measures:
         out[c] = pd.to_numeric(raw[c], errors="coerce").astype("float64")
 
+    # Spring-DST phantom rows: on every spring DST day (2012-2026, national and regional)
+    # cons-def has two rows per UTC instant from 01:00 to 01:45, one labelled with the real
+    # local time (03:xx) and one with the non-existent local hour (02:xx), and their values
+    # differ. Keep the row whose local `heure` label matches date_heure in Paris time. Each
+    # label family is internally coherent (regions sum to national), so any other choice,
+    # e.g. file order, mixes families and breaks the hierarchy.
+    if "heure" in raw.columns:
+        local_hhmm = ts.dt.tz_convert("Europe/Paris").dt.strftime("%H:%M")
+        out["_label_ok"] = (raw["heure"].astype("string").str.slice(0, 5) == local_hhmm).fillna(
+            False
+        )
+    else:
+        out["_label_ok"] = True
+
     out = out.dropna(subset=["ts_utc", "region_code"])
-    out = out.sort_values(KEY, kind="stable").drop_duplicates(KEY, keep="last")
-    return out.reset_index(drop=True)
+    out = out.sort_values([*KEY, "_label_ok"], kind="stable").drop_duplicates(KEY, keep="last")
+    return out.drop(columns="_label_ok").reset_index(drop=True)
 
 
 def measure_columns(df: pd.DataFrame) -> list[str]:

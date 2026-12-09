@@ -1,0 +1,25 @@
+version: 2
+
+models:
+  - name: int_grid_vintages
+    description: >
+      All versions of all 30-min grid values (tr revisions + cons-def), the input to
+      as_of(). vintage_rank: tr 1 < consolidated 2 < definitive 3.
+    data_tests:
+      - unique_combination:
+          columns: [region_code, ts_utc, known_from_utc, source_vintage]
+    columns:
+      - name: known_from_utc
+        data_tests: [not_null]
+
+  - name: int_grid_latest
+    description: Most mature, most recent value per key. Training labels; historical (optimistic) track.
+    data_tests:
+      - unique_combination:
+          columns: [region_code, ts_utc]
+
+  - name: int_calendar_band
+    description: Baseline 3 quantile band per (region, target year, month, day type, slot), from the 3 prior years only.
+    data_tests:
+      - unique_combination:
+          columns: [region_code, target_year, month, day_type, slot_of_day]

@@ -18,11 +18,22 @@ dependencies = [
 gridcast = "gridcast.cli:app"
 
 [dependency-groups]
+dbt = [
+    "dbt-core>=1.9",
+    "dbt-postgres>=1.9",
+]
 dev = [
     "pytest>=8",
     "ruff>=0.6",
     "pre-commit>=3.8",
 ]
+flows = [
+    "prefect>=3.1",
+]
+
+[tool.uv]
+# Local dev gets everything; the GitHub Actions collector syncs with --no-default-groups.
+default-groups = ["dev", "dbt", "flows"]
 
 [build-system]
 requires = ["hatchling"]
