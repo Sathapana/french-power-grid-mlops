@@ -34,7 +34,7 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run python docs/research/quota_check.py
-      - name: unit tests
+      - name: unit tests + golden replays
         run: uv run pytest
       - name: postgres loader tests
         run: uv run pytest -m postgres
@@ -46,3 +46,22 @@ jobs:
           uv run gridcast load-revisions --store local:tests/fixtures/ci/archive
       - name: dbt build (models + tests)
         run: uv run gridcast dbt build
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: build API image
+        run: docker build -f docker/Dockerfile -t gridcast-api:ci .
+      - name: smoke test /health and /predict
+        run: |
+          # tests/fixtures/api: a model card and one issued forecast (tests/test_api.py).
+          docker run -d --name api -p 8000:8000 \
+            -e GRIDCAST_STORE=local:/data/archive \
+            -e GRIDCAST_MODEL_CARD=/data/model.json \
+            -v "$PWD/tests/fixtures/api:/data:ro" gridcast-api:ci
+          for i in $(seq 1 30); do curl -fsS localhost:8000/health && break; sleep 1; done
+          curl -fsS localhost:8000/health
+          curl -fsS "localhost:8000/predict?date=2026-12-10&region=FR" | head -c 400; echo
+          curl -fsS localhost:8000/metrics | grep -q http_requests_total
+          docker rm -f api

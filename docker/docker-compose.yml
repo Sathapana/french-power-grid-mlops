@@ -1,5 +1,5 @@
-# Local stack. Weekend 2: Postgres warehouse + Prefect server.
-# MLflow, the API and the dashboard are added in weekend 3 (same file).
+# Local stack: Postgres warehouse (+ Prefect and MLflow metadata), Prefect server,
+# MLflow tracking server and the forecast API. The dashboard arrives in Level 2.
 name: gridcast
 
 services:
@@ -33,5 +33,41 @@ services:
       postgres:
         condition: service_healthy
 
+  mlflow:
+    build:
+      context: .
+      dockerfile: mlflow.Dockerfile
+    command: >-
+      mlflow server --host 0.0.0.0 --port 5000
+      --backend-store-uri postgresql://gridcast:gridcast@postgres:5432/mlflow
+      --artifacts-destination /mlartifacts
+      --allowed-hosts "localhost:*,127.0.0.1:*,mlflow:*"
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlartifacts:/mlartifacts
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    environment:
+      # Where issued forecasts live: local:/data/archive (mounted below) or hf:<owner>/<repo>.
+      GRIDCAST_STORE: ${GRIDCAST_STORE:-local:/data/archive}
+      GRIDCAST_MODEL_CARD: ${GRIDCAST_MODEL_CARD:-/data/model/model.json}
+      GRIDCAST_PG_DSN: postgresql://gridcast:gridcast@postgres:5432/gridcast
+      HF_TOKEN: ${HF_TOKEN:-}
+    ports:
+      - "8000:8000"
+    volumes:
+      - ../data:/data:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   pgdata:
+  mlartifacts:

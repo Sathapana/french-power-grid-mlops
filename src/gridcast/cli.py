@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import sys
+from datetime import date
 from pathlib import Path
 from typing import Annotated
 
@@ -11,6 +13,12 @@ import typer
 from gridcast import jobs
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
+
+# Windows consoles default to a legacy code page (cp874 here); MLflow prints emoji and
+# eCO2mix names carry accents. Never let console encoding fail a pipeline run.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
 
 StoreOpt = Annotated[
     str,
@@ -65,6 +73,89 @@ def fetch_holidays() -> None:
 def dbt(ctx: typer.Context) -> None:
     """Run dbt against the repo project, e.g. `gridcast dbt build --select marts`."""
     raise typer.Exit(0 if jobs.dbt(*ctx.args) else 1)
+
+
+def _date(value: str | None) -> date | None:
+    return None if value is None else date.fromisoformat(value)
+
+
+@app.command()
+def backtest(
+    start: Annotated[str, typer.Option(help="First target date, YYYY-MM-DD.")] = "2024-01-01",
+    end: Annotated[str, typer.Option(help="Last target date, YYYY-MM-DD.")] = "2026-08-31",
+    model: Annotated[list[str] | None, typer.Option("--model")] = None,
+    workers: Annotated[int | None, typer.Option(min=1)] = None,
+    mlflow_uri: Annotated[
+        str | None, typer.Option(envvar="MLFLOW_TRACKING_URI", help="Skip MLflow if unset.")
+    ] = None,
+) -> None:
+    """Rolling-origin backtest (issue at D-1 12:00 Paris), national, historical track."""
+    _echo(jobs.backtest(_date(start), _date(end), model, workers, mlflow_uri))
+
+
+@app.command("log-backtest")
+def log_backtest(
+    backtest_dir: Annotated[Path | None, typer.Option(help="Default: latest backtest.")] = None,
+    mlflow_uri: Annotated[
+        str, typer.Option(envvar="MLFLOW_TRACKING_URI")
+    ] = "http://localhost:5000",
+) -> None:
+    """Log a saved backtest to MLflow (one run per model)."""
+    _echo(jobs.log_backtest(backtest_dir or jobs.latest_backtest(), mlflow_uri))
+
+
+@app.command("export-model")
+def export_model(
+    repo: Annotated[
+        str | None, typer.Option(envvar="GRIDCAST_MODEL_REPO", help="HF model repo id.")
+    ] = None,
+    backtest_dir: Annotated[Path | None, typer.Option(help="Default: latest backtest.")] = None,
+    model: Annotated[str | None, typer.Option(help="Default: the backtest champion.")] = None,
+    local_path: Annotated[Path | None, typer.Option(help="Also write model.json here.")] = None,
+) -> None:
+    """Build the champion's model card; push it to the HF model repo as `production`."""
+    if not repo and not local_path:
+        raise typer.BadParameter("give --repo (or GRIDCAST_MODEL_REPO) and/or --local-path")
+    _echo(jobs.export_model(repo, backtest_dir, model, local_path))
+
+
+@app.command()
+def promote(
+    card: Annotated[Path, typer.Option(help="Committed model card.")] = Path(
+        "models/production/model.json"
+    ),
+    repo: Annotated[str, typer.Option(envvar="GRIDCAST_MODEL_REPO", help="HF model repo id.")] = "",
+) -> None:
+    """Push the committed model card to the HF model repo and move its `production` tag."""
+    if not repo:
+        raise typer.BadParameter("give --repo or set GRIDCAST_MODEL_REPO")
+    _echo(jobs.promote(card, repo))
+
+
+@app.command()
+def issue(
+    store: StoreOpt = "local:data/archive",
+    model: Annotated[
+        str,
+        typer.Option(
+            envvar="GRIDCAST_MODEL_CARD", help="model.json path or hf:<owner>/<repo>[@rev]."
+        ),
+    ] = "data/model/model.json",
+    target_date: Annotated[str | None, typer.Option(help="Default: tomorrow (Paris).")] = None,
+) -> None:
+    """Issue the day-ahead forecast for D from tr data as known at D-1 12:00 Paris."""
+    _echo(jobs.issue(store, model, _date(target_date)))
+
+
+@app.command()
+def golden(
+    build: Annotated[bool, typer.Option(help="Re-cut fixtures from the warehouse.")] = False,
+    event: Annotated[list[str] | None, typer.Option("--event")] = None,
+) -> None:
+    """Replay the golden events through the forecaster and the alert rule."""
+    results = jobs.golden(build, event)
+    _echo(results)
+    raise typer.Exit(0 if all(r["passed"] for r in results) else 1)
 
 
 if __name__ == "__main__":

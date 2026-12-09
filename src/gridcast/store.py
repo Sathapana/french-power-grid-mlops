@@ -29,6 +29,20 @@ def read_parquet(store: Store, path: str) -> pd.DataFrame | None:
     return None if data is None else pd.read_parquet(io.BytesIO(data))
 
 
+def read_parquet_tree(store: Store, prefix: str) -> pd.DataFrame:
+    """Concatenate every Parquet file under ``prefix`` (empty frame if none).
+
+    The Hub store fetches the whole subtree in one snapshot call instead of one download
+    per file; the revision log has a file per run.
+    """
+    if isinstance(store, HubStore):
+        frames = store.read_tree(prefix)
+    else:
+        frames = [read_parquet(store, p) for p in store.list(prefix) if p.endswith(".parquet")]
+    frames = [f for f in frames if f is not None and not f.empty]
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+
+
 def to_parquet_bytes(df: pd.DataFrame) -> bytes:
     buf = io.BytesIO()
     df.to_parquet(buf, index=False, compression="zstd")
@@ -88,6 +102,14 @@ class HubStore:
     def list(self, prefix: str) -> list[str]:
         files = self.api.list_repo_files(self.repo_id, repo_type="dataset")
         return sorted(f for f in files if f.startswith(prefix))
+
+    def read_tree(self, prefix: str) -> list[pd.DataFrame]:
+        local = Path(
+            self.api.snapshot_download(
+                self.repo_id, repo_type="dataset", allow_patterns=[f"{prefix}*"]
+            )
+        )
+        return [pd.read_parquet(p) for p in sorted((local / prefix).rglob("*.parquet"))]
 
     def commit(self, files: dict[str, bytes], message: str) -> None:
         from huggingface_hub import CommitOperationAdd

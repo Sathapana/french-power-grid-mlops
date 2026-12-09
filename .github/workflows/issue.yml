@@ -1,0 +1,46 @@
+name: issue
+
+# Daily day-ahead issuance (live-shadow track). The forecast for D uses tr data *as known
+# at D-1 12:00 Europe/Paris*, whatever time this job actually starts, so a late cron run
+# is still honest. 11:40 UTC is after noon Paris in both winter (12:40) and summer (13:40).
+on:
+  schedule:
+    - cron: "40 11 * * *"
+  workflow_dispatch:
+    inputs:
+      target_date:
+        description: "Paris date D to issue (YYYY-MM-DD); default tomorrow"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue
+  cancel-in-progress: false
+
+jobs:
+  issue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked --no-default-groups --group models
+      - name: issue forecast
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GRIDCAST_STORE: ${{ vars.GRIDCAST_STORE }}
+          GRIDCAST_MODEL_REPO: ${{ vars.GRIDCAST_MODEL_REPO }}
+          TARGET_DATE: ${{ inputs.target_date }}
+        run: |
+          set -o pipefail
+          test -n "$HF_TOKEN" || { echo "::error::HF_TOKEN secret is not set"; exit 1; }
+          test -n "$GRIDCAST_STORE" || { echo "::error::GRIDCAST_STORE variable is not set"; exit 1; }
+          test -n "$GRIDCAST_MODEL_REPO" || { echo "::error::GRIDCAST_MODEL_REPO variable is not set"; exit 1; }
+          args=(--store "$GRIDCAST_STORE" --model "hf:$GRIDCAST_MODEL_REPO")
+          if [ -n "$TARGET_DATE" ]; then args+=(--target-date "$TARGET_DATE"); fi
+          uv run gridcast issue "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"

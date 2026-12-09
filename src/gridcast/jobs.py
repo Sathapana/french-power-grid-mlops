@@ -99,3 +99,98 @@ def dbt(*args: str) -> bool:
     if result.exception is not None:
         raise result.exception
     return bool(result.success)
+
+
+# --- Weekend 3: models, issuance, golden replays (ADR-0007) ---------------------------
+BACKTEST_DIR = REPO_ROOT / "data" / "backtest"
+
+
+def backtest(start, end, models=None, workers=None, mlflow_uri=None, out_root=BACKTEST_DIR):
+    from gridcast import pg
+    from gridcast.eval import backtest as bt
+
+    cfg = bt.BacktestConfig(start=start, end=end, models=tuple(models or bt.REFIT_MODELS))
+    if workers:
+        cfg = bt.BacktestConfig(**{**cfg.__dict__, "workers": workers})
+    history, base = bt.load_national(pg.dsn_from_env())
+    points, summary = bt.run(cfg, history, base, None)
+    out = bt.save(points, summary, Path(out_root))
+    runs = bt.log_to_mlflow(summary, out, mlflow_uri) if mlflow_uri else []
+    return {
+        "dir": str(out),
+        "champion": summary["champion"],
+        "mlflow_runs": runs,
+        "metrics": {
+            k: {m: round(v, 4) for m, v in d.items()} for k, d in summary["metrics"].items()
+        },
+    }
+
+
+def log_backtest(backtest_dir: Path, mlflow_uri: str) -> list[str]:
+    """(Re)log a saved backtest to MLflow, e.g. when the server was down during the run."""
+    import json
+
+    from gridcast.eval import backtest as bt
+
+    summary = json.loads((Path(backtest_dir) / "summary.json").read_text())
+    return bt.log_to_mlflow(summary, Path(backtest_dir), mlflow_uri)
+
+
+def latest_backtest(out_root: Path = BACKTEST_DIR) -> Path:
+    runs = sorted(p for p in Path(out_root).glob("*/summary.json"))
+    if not runs:
+        raise FileNotFoundError(f"no backtest under {out_root}; run `gridcast backtest` first")
+    return runs[-1].parent
+
+
+def export_model(repo_id=None, backtest_dir=None, model=None, local_path=None):
+    from gridcast.hub import card_from_backtest, export_card
+
+    card = card_from_backtest(Path(backtest_dir) if backtest_dir else latest_backtest(), model)
+    out = {"version": card.version, "band": [card.band_lo, card.band_hi]}
+    if local_path:
+        Path(local_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(local_path).write_text(card.to_json())
+        out["local_path"] = str(local_path)
+    if repo_id:
+        out["hf_commit"] = export_card(card, repo_id)
+        out["hf_repo"] = repo_id
+    return out
+
+
+def promote(card_path, repo_id):
+    """Push a committed model card to the HF model repo and tag it ``production``."""
+    from gridcast.hub import export_card, load_card
+
+    card = load_card(str(card_path))
+    return {"version": card.version, "hf_repo": repo_id, "hf_commit": export_card(card, repo_id)}
+
+
+def issue(store_uri, model_source, target=None):
+    from gridcast.hub import load_card
+    from gridcast.issue import issue as run_issue
+    from gridcast.store import open_store
+
+    return run_issue(open_store(store_uri), load_card(model_source), target)
+
+
+def golden(build=False, keys=None, workers=4):
+    from dataclasses import asdict
+
+    from gridcast.eval import golden as g
+
+    events = [e for e in g.EVENTS if not keys or e.key in keys]
+    if build:
+        from gridcast import pg
+        from gridcast.eval.backtest import load_national
+
+        history, _ = load_national(pg.dsn_from_env())
+        for e in events:
+            g.save_fixture(e, g.build_fixture(e, history, workers))
+    out = []
+    for e in events:
+        hist, band = g.load_fixture(e)
+        r = asdict(g.replay(e, hist, band))
+        r["alerts"] = g.alert_times(e, hist, band)
+        out.append(r)
+    return out

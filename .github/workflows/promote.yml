@@ -1,0 +1,38 @@
+name: promote
+
+# Promotion is a reviewed git change: `gridcast export-model --local-path
+# models/production/model.json` writes the backtest champion's card, a commit lands it on
+# main, and this job pushes it to the HF model repo and moves the `production` tag that
+# the daily issuer reads.
+on:
+  push:
+    branches: [main]
+    paths: ["models/production/model.json"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: promote
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked --no-default-groups
+      - name: push model card to the Hub
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GRIDCAST_MODEL_REPO: ${{ vars.GRIDCAST_MODEL_REPO }}
+        run: |
+          set -o pipefail
+          test -n "$HF_TOKEN" || { echo "::error::HF_TOKEN secret is not set"; exit 1; }
+          test -n "$GRIDCAST_MODEL_REPO" || { echo "::error::GRIDCAST_MODEL_REPO variable is not set"; exit 1; }
+          uv run gridcast promote | tee -a "$GITHUB_STEP_SUMMARY"

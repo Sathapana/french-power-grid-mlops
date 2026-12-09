@@ -10,5 +10,6 @@ data.gouv.fr and Open-Meteo APIs. Where they conflict with `docs/framing-dossier
 | [0002](0002-day-ahead-30min-grain.md) | Day-ahead forecast issued at D-1 12:00 Paris, 48 half-hour slots |
 | [0003](0003-warehouse-and-orchestration.md) | Postgres + dbt-postgres; Prefect locally; GitHub Actions always-on; one shared CLI |
 | [0004](0004-leakage-policy.md) | Weather and revision leakage: two evaluation tracks, inputs limited to what's known at issue time |
-| [0005](0005-success-bar-and-alerting.md) | Success bar against RTE; alert rule, cooldown, DQ blocking, labelling |
+| [0005](0005-success-bar-and-alerting.md) | Success bar against RTE; alert rule (amended: severity >= 1), cooldown, DQ blocking, labelling |
 | [0006](0006-zero-card-hosting.md) | No credit card: GitHub Actions + Hugging Face Hub and a Space; no AWS |
+| [0007](0007-level1-models-and-promotion.md) | Level 1 models (MSTL + holidays), rolling relative bands, model-card promotion, golden replays |

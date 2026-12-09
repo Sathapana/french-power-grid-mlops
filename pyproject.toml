@@ -30,10 +30,25 @@ dev = [
 flows = [
     "prefect>=3.1",
 ]
+# Forecasting models: needed by the daily issuance job as well as the backtest.
+models = [
+    "statsforecast>=2.0",
+]
+# MLflow tracking client (the server runs in docker compose with a Postgres backend).
+tracking = [
+    "mlflow-skinny>=2.16",
+]
+# FastAPI service: reads issued forecasts, never trains.
+serve = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "prometheus-fastapi-instrumentator>=7.0",
+]
 
 [tool.uv]
-# Local dev gets everything; the GitHub Actions collector syncs with --no-default-groups.
-default-groups = ["dev", "dbt", "flows"]
+# Local dev gets everything. GitHub Actions jobs sync only what they need:
+# collect: --no-default-groups; issue: --no-default-groups --group models.
+default-groups = ["dev", "dbt", "flows", "models", "tracking", "serve"]
 
 [build-system]
 requires = ["hatchling"]

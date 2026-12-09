@@ -1,0 +1,13 @@
+{
+  "model": "persistence_168h",
+  "params": {},
+  "version": "persistence_168h-fixture",
+  "band_lo": -0.05,
+  "band_hi": 0.05,
+  "band_n": 1344,
+  "band_window": "fixture",
+  "backtest": {
+    "id": "fixture"
+  },
+  "created_at_utc": "2026-12-09T00:00:00+00:00"
+}

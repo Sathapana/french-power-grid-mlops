@@ -1,0 +1,10 @@
+# The API image only needs pyproject.toml, uv.lock, README.md and src/.
+.git
+.venv
+data
+mlruns
+dbt/target
+dbt/logs
+**/__pycache__
+tests
+docs

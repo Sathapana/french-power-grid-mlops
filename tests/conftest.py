@@ -72,3 +72,16 @@ def quarter_hours():
         return pd.date_range(start, periods=periods, freq="15min", tz="UTC")
 
     return _make
+
+
+def synthetic_load(start: str, days: int, seed: int = 0) -> pd.Series:
+    """Half-hourly national-like load: daily + weekly shape, UTC-indexed, positive."""
+    import numpy as np
+
+    idx = pd.date_range(start, periods=days * 48, freq="30min", tz="UTC")
+    local = idx.tz_convert("Europe/Paris")
+    hour = local.hour + local.minute / 60
+    daily = 8000 * np.sin((hour - 8) / 24 * 2 * np.pi)
+    weekly = np.where(local.day_of_week >= 5, -6000, 0)
+    noise = np.random.default_rng(seed).normal(0, 300, len(idx))
+    return pd.Series(55000 + daily + weekly + noise, index=idx, name="y")

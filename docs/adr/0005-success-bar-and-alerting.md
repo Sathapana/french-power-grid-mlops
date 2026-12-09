@@ -26,3 +26,21 @@
   `upstream_data_glitch` / `false_alarm`.
 - A nightly job syncs the labels into the archive.
 - Alert precision and false alerts per month (target ≤ 2) are computed from these labels.
+
+## Amendment (2026-12-10): severity floor for load alerts
+The data contradicted the rule as written. Over the 2024-2026 backtest (MSTL, rolling
+28-day bands), "2 consecutive slots outside the 90% band" fired on 34% of ordinary days,
+about **44 alerts per 30 days**, and on 4 of 5 DST days and 22 of 29 holidays. A 90% band
+leaves 10% of slots outside by design, and errors come in streaks, so this was expected.
+
+A load alert now also needs **severity >= 1** at the firing slot: the actual is beyond the
+band by at least one band width. Measured on the same backtest:
+
+| Rule | Alerts / 30 ordinary days | DST days alerting | Holidays alerting | 18 Nov 2025 cold onset |
+|---|---|---|---|---|
+| 90% band, 2 slots | 43.8 | 4/5 | 22/29 | 12 |
+| 98% band, 4 slots | 13.6 | 3/5 | 6/29 | 12 |
+| **90% band, 2 slots, severity >= 1** | **0.9** | **0/5** | **0/29** | **7** |
+
+The band itself stays at 90% (it is also what calibration is scored on). The constant is
+`gridcast.alerts.MIN_SEVERITY`.

@@ -5,9 +5,11 @@ RTE éCO2mix open data (ODRÉ). It also serves as an end-to-end MLOps portfolio 
 revision-aware ingestion, a dbt warehouse, tracked models, a served API, and a monitoring
 loop driven by delayed ground truth.
 
-**Status:** Level 1, weekend 2 done. The collector runs hourly. The dbt warehouse is built:
-vintages, `as_of`, features, the three baselines, and 46 data tests on real data. Prefect
-flows run the local stack. Next: models, MLflow and the API (see the [roadmap](#roadmap)).
+**Status:** Level 1, weekend 3 done. The collector archives revisions hourly; the dbt
+warehouse holds vintages, `as_of` and baselines; MSTL is backtested over 974 days and
+tracked in MLflow; a daily job issues forecasts to the Hub; a FastAPI service serves them;
+7 golden-event replays run in CI. Open item for the L1 exit gate: 2 weeks of collector
+history. Next: Level 2, regions and weather (see the [roadmap](#roadmap)).
 
 ## Why the collector comes first
 
@@ -62,12 +64,43 @@ Reference numbers (national, historical track, 2023–2025): RTE day-ahead MAE i
 3.1 GW. The nominal 90% calendar band covers only 65–90%, which is why Level 2 calibrates
 its intervals.
 
+## Models and forecasts
+
+Backtest, national, historical track (consolidated inputs up to the issue time, so
+optimistic), 2024-01-01 to 2026-08-31, one forecast per day issued at D-1 12:00 Paris:
+
+| Model | MAE | MAPE | Pinball (q05/q50/q95) | 90% coverage | MAE / RTE |
+|---|---|---|---|---|---|
+| RTE `prevision_j1` | 1,363 MW | 2.73% | - | - | 1.00 |
+| **MSTL + holidays** | **1,535 MW** | **2.93%** | **420 MW** | **87.6%** | **1.13** |
+| Calendar band | 3,070 MW | 5.86% | 799 MW | 83.8% | 2.25 |
+| Persistence t-168h | 3,292 MW | 6.15% | 908 MW | 82.4% | 2.42 |
+
+- **MSTL** (daily + weekly seasonality, naive trend) is refit at every issue on 8 weeks of
+  history, on a Paris wall-clock grid so DST days come out at 46/48 slots. Public holidays
+  are cleaned from the history and forecast with a shrunk Sunday profile.
+- **Bands** are the 5%/95% quantiles of each model's own relative errors over the 28 days
+  before the issue (rolling split conformal).
+- **No leakage:** setting every value at or after the issue time to 1e6 changes no forecast.
+- **Alerts** (ADR-0005, amended): 2 consecutive slots outside the 90% band *and* at least
+  one band width beyond it. Over the backtest that is 0.9 alerts per 30 ordinary days and
+  none on DST days or holidays, while the 18 Nov 2025 cold onset still pages.
+- **Golden replays** (`tests/test_golden.py`): DST days, Assumption Day, the COVID lockdown
+  (a known L1 miss), a sudden and a persistent cold spell, and a synthetic frozen feed.
+  Findings and criteria: [ADR-0007](docs/adr/0007-level1-models-and-promotion.md).
+
+Promotion is a git change: `gridcast export-model --local-path models/production/model.json`
+writes the champion's **model card** (recipe + band calibration + metrics; MSTL has no
+weights to ship), and `promote.yml` pushes it to the HF model repo with a `production` tag.
+`issue.yml` then forecasts D every day after 12:00 Paris from the `tr` revision log **as
+known at the issue time**, and writes `forecasts/date=D/*.parquet` to the Hub.
+
 ## Quickstart (local)
 
 ```bash
-uv sync                                        # all groups: dev, dbt, flows
-uv run pytest                                  # unit tests (no network, no DB)
-docker compose -f docker/docker-compose.yml up -d   # Postgres :5433 + Prefect UI :4200
+uv sync                                        # all groups: dev, dbt, flows, models, tracking, serve
+uv run pytest                                  # unit tests + golden replays (no network, no DB)
+docker compose -f docker/docker-compose.yml up -d   # Postgres :5433, Prefect :4200, MLflow :5000, API :8000
 uv run gridcast backfill                       # 2 bulk exports: national + regional cons-def
 uv run gridcast load-cons-def                  # -> raw.odre_{national,regional}_cons_def
 uv run gridcast collect --store local:data/archive --lookback-hours 2400   # whole tr window
@@ -78,6 +111,15 @@ uv run pytest -m live                          # contract test vs the real API (
 
 # Prefect: ingest every 15 min, warehouse daily, backfill on demand
 PREFECT_API_URL=http://localhost:4200/api uv run python flows/gridcast_flows.py serve
+
+# Models: backtest (~10 min on 7 cores), MLflow runs, model card, golden replays
+MLFLOW_TRACKING_URI=http://localhost:5000 uv run gridcast backtest --start 2024-01-01 --end 2026-08-31
+uv run gridcast export-model --local-path models/production/model.json
+uv run gridcast golden                         # add --build to re-cut fixtures from the warehouse
+
+# Issue a forecast into a local archive, then serve it
+uv run gridcast issue --store local:data/archive --model models/production/model.json
+curl "localhost:8000/predict?date=2026-12-11&region=FR"
 ```
 
 `docker/postgres-init` creates the `prefect` and `mlflow` databases on a **fresh** volume.
@@ -95,6 +137,9 @@ regenerated by `scripts/make_ci_fixture.py`).
    - variable `GRIDCAST_STORE` = `hf:<you>/fr-grid-archive`
 4. Run **Actions → collect → Run workflow** once by hand, then check the files in the HF repo.
    The hourly schedule takes over after that.
+5. For forecasts: create a **model** repo (e.g. `<you>/fr-grid-model`), set the variable
+   `GRIDCAST_MODEL_REPO` to it, and commit `models/production/model.json`; `promote.yml`
+   tags it `production` and `issue.yml` uses it daily.
 
 GitHub disables scheduled workflows after 60 days with no repo activity. The `keepalive`
 workflow prevents that.
@@ -103,11 +148,14 @@ workflow prevents that.
 
 ```
 src/gridcast/   ingest/ (odre, normalize, revision_log, collect, backfill, holidays),
-                store.py, pg.py, jobs.py (shared job entry points), cli.py
+                models/ (persistence, MSTL, bands), eval/ (metrics, backtest, golden),
+                forecast.py (the one forecast path), issue.py, alerts.py, hub.py (model card),
+                serve/api.py (FastAPI), timegrid.py, holidays.py, store.py, pg.py, jobs.py, cli.py
 dbt/            models (staging / intermediate / marts), macros (as_of), seeds, tests
 flows/          Prefect flows (thin wrappers over gridcast.jobs)
-tests/          unit tests; -m postgres and -m live suites; fixtures/ci for CI's dbt build
-docker/         docker-compose.yml (Postgres + Prefect; MLflow, API and dashboard later)
+models/         production/model.json: the promoted model card
+tests/          unit tests, golden replays; -m postgres and -m live suites; fixtures/
+docker/         docker-compose.yml (Postgres, Prefect, MLflow, API), Dockerfile, mlflow.Dockerfile
 docs/           project brief, framing dossier, research, ADRs (docs/adr)
 ```
 
