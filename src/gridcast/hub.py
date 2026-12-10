@@ -119,7 +119,7 @@ def export_card(card: ModelCard, repo_id: str, token: str | None = None) -> str:
     """Push model.json + README.md in one commit and move the ``production`` tag to it."""
     from huggingface_hub import CommitOperationAdd, HfApi
 
-    api = HfApi(token=token or os.environ.get("HF_TOKEN"))
+    api = HfApi(token=token or os.environ.get("HF_TOKEN") or None)  # "" means anonymous
     api.create_repo(repo_id, repo_type="model", exist_ok=True)
     info = api.create_commit(
         repo_id,

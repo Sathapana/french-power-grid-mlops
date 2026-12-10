@@ -51,3 +51,11 @@ def test_health_degraded_without_model(client, monkeypatch):
     monkeypatch.setenv("GRIDCAST_MODEL_CARD", "does/not/exist.json")
     api._cache.clear()
     assert client.get("/health").status_code == 503
+
+
+def test_empty_hf_token_means_anonymous(monkeypatch):
+    # docker-compose passes HF_TOKEN="" when unset; that must not become "Bearer ".
+    monkeypatch.setenv("HF_TOKEN", "")
+    from gridcast.store import HubStore
+
+    assert HubStore("owner/repo").api.token is None

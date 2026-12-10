@@ -86,7 +86,7 @@ class HubStore:
 
         self.repo_id = repo_id
         self.uri = f"hf:{repo_id}"
-        self.api = HfApi(token=token or os.environ.get("HF_TOKEN"))
+        self.api = HfApi(token=token or os.environ.get("HF_TOKEN") or None)  # "" means anonymous
 
     def read_bytes(self, path: str) -> bytes | None:
         from huggingface_hub.utils import EntryNotFoundError
