@@ -50,9 +50,21 @@ def test_late_run_uses_only_data_known_at_issue_time(store):
     assert pd.Timestamp(out["data_as_of_utc"]) < pd.Timestamp("2026-12-09 11:00", tz="UTC")
 
 
-def test_latest_forecast_picks_the_newest_issue(store):
+def test_second_trigger_is_a_no_op(store):
     first = issue(store, card(), TARGET, now=NOW)
-    second = issue(store, card(), TARGET, now=NOW + pd.Timedelta(minutes=5))
-    assert first["path"] != second["path"]
+    again = issue(store, card(), TARGET, now=NOW + pd.Timedelta(minutes=5))
+    assert again == {
+        "target_date": "2026-12-10",
+        "skipped": "already issued",
+        "path": first["path"],
+    }
+    assert len(store.list("forecasts/")) == 1
+
+
+def test_force_reissues_and_latest_wins(store):
+    issue(store, card(), TARGET, now=NOW)
+    second = issue(store, card(), TARGET, now=NOW + pd.Timedelta(minutes=5), force=True)
+    assert len(store.list("forecasts/")) == 2
     latest = latest_forecast(store, TARGET)
     assert (latest.issued_at_utc == NOW + pd.Timedelta(minutes=5)).all()
+    assert second["path"].endswith("__20261209T114500Z.parquet")

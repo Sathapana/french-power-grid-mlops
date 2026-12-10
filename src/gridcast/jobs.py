@@ -166,12 +166,12 @@ def promote(card_path, repo_id):
     return {"version": card.version, "hf_repo": repo_id, "hf_commit": export_card(card, repo_id)}
 
 
-def issue(store_uri, model_source, target=None):
+def issue(store_uri, model_source, target=None, force=False):
     from gridcast.hub import load_card
     from gridcast.issue import issue as run_issue
     from gridcast.store import open_store
 
-    return run_issue(open_store(store_uri), load_card(model_source), target)
+    return run_issue(open_store(store_uri), load_card(model_source), target, force=force)
 
 
 def golden(build=False, keys=None, workers=4):

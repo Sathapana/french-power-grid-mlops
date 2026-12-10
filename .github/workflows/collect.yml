@@ -3,6 +3,8 @@ name: collect
 # Hourly snapshot of provisional eCO2mix (tr) data into the HF Hub revision log.
 # Cron start times on GitHub often slip 10-30 min; the 7-day lookback means a late or
 # skipped run loses only the timing detail of a revision, never the data itself.
+# GitHub's schedule did not fire at all on day one, so an external cron also calls
+# workflow_dispatch hourly (docs/runbooks/external-trigger.md). Double runs are harmless.
 on:
   schedule:
     - cron: "17 * * * *" # off the top of the hour, when GitHub's scheduler is busiest

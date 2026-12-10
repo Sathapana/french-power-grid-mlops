@@ -142,9 +142,10 @@ def issue(
         ),
     ] = "data/model/model.json",
     target_date: Annotated[str | None, typer.Option(help="Default: tomorrow (Paris).")] = None,
+    force: Annotated[bool, typer.Option(help="Reissue even if this version already did.")] = False,
 ) -> None:
     """Issue the day-ahead forecast for D from tr data as known at D-1 12:00 Paris."""
-    _echo(jobs.issue(store, model, _date(target_date)))
+    _echo(jobs.issue(store, model, _date(target_date), force))
 
 
 @app.command()

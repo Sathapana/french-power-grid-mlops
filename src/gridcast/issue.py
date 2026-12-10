@@ -30,13 +30,27 @@ def default_target(now: pd.Timestamp) -> date:
 
 
 def issue(
-    store: Store, card: ModelCard, target: date | None = None, now: pd.Timestamp | None = None
+    store: Store,
+    card: ModelCard,
+    target: date | None = None,
+    now: pd.Timestamp | None = None,
+    force: bool = False,
 ) -> dict:
+    """Issue the forecast for ``target``; a no-op if this model version already issued it.
+
+    Two triggers (an external cron and GitHub's own schedule) may both fire; the second
+    run finds the first file and returns ``skipped`` instead of writing a duplicate.
+    ``force`` reissues anyway (the inputs are still as known at the issue time).
+    """
     now = pd.Timestamp.now(tz="UTC") if now is None else now
     target = target or default_target(now)
     t0 = issue_time(target)
     if now < t0:
         raise ValueError(f"too early: the forecast for {target} is issued at {t0} (UTC)")
+    prefix = f"forecasts/date={target:%Y-%m-%d}/{card.version}__"
+    existing = [p for p in store.list(f"forecasts/date={target:%Y-%m-%d}/") if p.startswith(prefix)]
+    if existing and not force:
+        return {"target_date": str(target), "skipped": "already issued", "path": existing[-1]}
     revisions = read_parquet_tree(store, REVISIONS)
     if revisions.empty:
         raise ValueError(f"no revision log under {REVISIONS} in {store.uri}")
