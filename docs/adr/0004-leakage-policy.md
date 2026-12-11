@@ -13,6 +13,10 @@
   - Open-Meteo's "Historical Forecast" API is stitched from the first hours of each run, so it
     is effectively an analysis and leaks.
 
+**Amended 2026-12-11:** [ADR-0008](0008-weather-covariates.md) fixes which forecast lead
+each slot uses (the nearer of 1 and 2 days to the lead D-1 00 UTC can give) and adds live
+forecast snapshots.
+
 ## Decision
 1. **Availability rule:** features for day D use only data known at **D-1 12:00 Paris**.
    That means lags of at least about 36 h for consumption, and no realised weather when

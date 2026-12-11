@@ -44,6 +44,7 @@ jobs:
         run: |
           uv run gridcast load-cons-def --raw-dir tests/fixtures/ci
           uv run gridcast load-revisions --store local:tests/fixtures/ci/archive
+          uv run gridcast load-weather --raw-dir tests/fixtures/ci/weather
       - name: dbt build (models + tests)
         run: uv run gridcast dbt build
 

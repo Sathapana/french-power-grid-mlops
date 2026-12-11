@@ -9,7 +9,10 @@ loop driven by delayed ground truth.
 warehouse holds vintages, `as_of` and baselines; MSTL is backtested over 974 days and
 tracked in MLflow; a daily job issues forecasts to the Hub; a FastAPI service serves them;
 7 golden-event replays run in CI. Open item for the L1 exit gate: 2 weeks of collector
-history. Next: Level 2, regions and weather (see the [roadmap](#roadmap)).
+history. Level 2, weekend 4 done: hourly weather for 12 regional stations (observations since
+2020, archived 1-/2-day-lead forecasts since 2024, live snapshots every collector run) is in
+the warehouse and the feature mart ([ADR-0008](docs/adr/0008-weather-covariates.md)). Next:
+LightGBM quantile models (see the [roadmap](#roadmap)).
 
 ## Why the collector comes first
 
@@ -42,6 +45,8 @@ staging.stg_odre__*         30-min grain, canonical English measures, impossible
 staging.stg_reference__calendar   Paris days 2012-2031: day type, holidays, DST shape
 intermediate.int_grid_vintages    every version of every value (tr / consolidated / definitive)
 intermediate.int_grid_latest      most mature value per key: labels, historical track
+staging.stg_meteofrance__*, stg_openmeteo__*   hourly weather per station (UTC)
+intermediate.int_weather_*  regional + population-weighted France, 30-min grid, honest forecast lead
 marts.mart_grid_features    day-ahead features, all available at issue time (D-1 12:00 Paris)
 marts.mart_baselines        actuals vs persistence t-168h, RTE prevision_j1, calendar q05/q50/q95
 ```
@@ -105,7 +110,10 @@ uv run gridcast backfill                       # 2 bulk exports: national + regi
 uv run gridcast load-cons-def                  # -> raw.odre_{national,regional}_cons_def
 uv run gridcast collect --store local:data/archive --lookback-hours 2400   # whole tr window
 uv run gridcast load-revisions --store local:data/archive
-uv run gridcast dbt seed && uv run gridcast dbt build    # ~5 min on full history
+uv run gridcast fetch-weather                  # Météo-France obs 2020+, Open-Meteo 1-/2-day leads 2024+ (~10 min)
+uv run gridcast load-weather                   # -> raw.meteofrance_hourly_obs, raw.openmeteo_previous_runs
+uv run gridcast dbt seed && uv run gridcast dbt build    # ~8 min on full history
+uv run python scripts/weather_signal.py        # how much of MSTL's error is weather (ADR-0008)
 uv run pytest -m postgres                      # loader tests against the running Postgres
 uv run pytest -m live                          # contract test vs the real API (2 calls)
 
@@ -152,7 +160,7 @@ one. An external cron service calls `workflow_dispatch` every hour (collect) and
 ## Layout
 
 ```
-src/gridcast/   ingest/ (odre, normalize, revision_log, collect, backfill, holidays),
+src/gridcast/   ingest/ (odre, normalize, revision_log, collect, backfill, holidays, weather),
                 models/ (persistence, MSTL, bands), eval/ (metrics, backtest, golden),
                 forecast.py (the one forecast path), issue.py, alerts.py, hub.py (model card),
                 serve/api.py (FastAPI), timegrid.py, holidays.py, store.py, pg.py, jobs.py, cli.py
@@ -176,4 +184,6 @@ The design decisions are recorded in [docs/adr](docs/adr).
 
 ## Data & licences
 
-Data: RTE éCO2mix via ODRÉ, under the Etalab Open Licence 2.0. Code: MIT.
+Data: RTE éCO2mix via ODRÉ, and Météo-France hourly observations via data.gouv.fr, both
+under the Etalab Open Licence 2.0. Weather forecasts:
+[Open-Meteo](https://open-meteo.com/) (CC BY 4.0, free tier for non-commercial use). Code: MIT.

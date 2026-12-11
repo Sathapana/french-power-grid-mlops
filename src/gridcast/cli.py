@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -166,3 +166,40 @@ def golden(
 
 if __name__ == "__main__":
     app()
+
+
+@app.command("fetch-weather")
+def fetch_weather(
+    start: Annotated[str, typer.Option(help="First day (UTC).")] = "2020-01-01",
+    end: Annotated[str | None, typer.Option(help="Last day (UTC); default today.")] = None,
+    source: Annotated[
+        list[str] | None, typer.Option(help="obs and/or previous_runs (default both).")
+    ] = None,
+    out_dir: Path = jobs.WEATHER_RAW,
+) -> None:
+    """Download Météo-France hourly obs and Open-Meteo 1-/2-day-lead forecasts to Parquet."""
+    _echo(
+        jobs.fetch_weather(
+            _date(start),
+            _date(end) or datetime.now(UTC).date(),
+            out_dir,
+            tuple(source or ("obs", "previous_runs")),
+        )
+    )
+
+
+@app.command("load-weather")
+def load_weather(
+    raw_dir: Path = jobs.WEATHER_RAW,
+    store: Annotated[
+        str | None, typer.Option(help="Also load live forecast snapshots from this archive.")
+    ] = None,
+) -> None:
+    """Upsert weather Parquet (and optional archive snapshots) into Postgres raw.*."""
+    _echo(jobs.load_weather(raw_dir, store))
+
+
+@app.command("weather-snapshot")
+def weather_snapshot(store: StoreOpt = "local:data/archive") -> None:
+    """Archive the Open-Meteo forecast as served now (live track, ADR-0008)."""
+    _echo(jobs.weather_snapshot(store))

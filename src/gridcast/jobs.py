@@ -194,3 +194,72 @@ def golden(build=False, keys=None, workers=4):
         r["alerts"] = g.alert_times(e, hist, band)
         out.append(r)
     return out
+
+
+# --- Weekend 4: weather covariates (ADR-0008) ---------------------------------------------
+WEATHER_RAW = Path("data/raw/weather")
+
+
+def fetch_weather(start, end, out_dir: Path = WEATHER_RAW, sources=("obs", "previous_runs")):
+    from gridcast.ingest import weather
+
+    out = {}
+    if "obs" in sources:
+        df = weather.fetch_observations(start, end)
+        out["obs"] = _weather_summary(
+            weather.write_raw(df, out_dir / "meteofrance_obs.parquet"), df
+        )
+    if "previous_runs" in sources:
+        df = weather.fetch_previous_runs(start, end)
+        path = weather.write_raw(df, out_dir / "openmeteo_previous_runs.parquet")
+        out["previous_runs"] = _weather_summary(path, df)
+    return out
+
+
+def _weather_summary(path: Path, df: pd.DataFrame) -> dict:
+    return {
+        "path": str(path),
+        "rows": len(df),
+        "stations": int(df["station_id"].nunique()),
+        "min_ts_utc": str(df["ts_utc"].min()),
+        "max_ts_utc": str(df["ts_utc"].max()),
+    }
+
+
+def load_weather(raw_dir: Path = WEATHER_RAW, store_uri: str | None = None):
+    from gridcast import pg
+
+    dsn = pg.dsn_from_env()
+    out = {}
+    obs = raw_dir / "meteofrance_obs.parquet"
+    if obs.exists():
+        out["raw.meteofrance_hourly_obs"] = pg.load_upsert(
+            dsn, "meteofrance_hourly_obs", pd.read_parquet(obs), ["station_id", "ts_utc"]
+        )
+    prev = raw_dir / "openmeteo_previous_runs.parquet"
+    if prev.exists():
+        out["raw.openmeteo_previous_runs"] = pg.load_upsert(
+            dsn,
+            "openmeteo_previous_runs",
+            pd.read_parquet(prev),
+            ["station_id", "ts_utc", "lead_days"],
+        )
+    if store_uri:
+        from gridcast.store import open_store, read_parquet_tree
+
+        snaps = read_parquet_tree(open_store(store_uri), "weather/openmeteo_live/")
+        if not snaps.empty:
+            out["raw.openmeteo_forecast_snapshots"] = pg.load_upsert(
+                dsn,
+                "openmeteo_forecast_snapshots",
+                snaps,
+                ["station_id", "ts_utc", "fetched_at_utc"],
+            )
+    return out
+
+
+def weather_snapshot(store_uri: str):
+    from gridcast.ingest.weather import snapshot_forecast
+    from gridcast.store import open_store
+
+    return snapshot_forecast(open_store(store_uri))

@@ -116,3 +116,64 @@ def load_append_idempotent(dsn: str, table: str, df: pd.DataFrame) -> int:
             )
         )
         return cur.rowcount
+
+
+_TYPES = {"station_id": "text", "region_code": "text", "lead_days": "integer"}
+
+
+def load_upsert(dsn: str, table: str, df: pd.DataFrame, pk: list[str]) -> int:
+    """Insert or update ``raw.<table>`` rows by primary key. For sources that revise recent
+    values in place (Météo-France quality control, Open-Meteo archive backfills)."""
+    ident = sql.Identifier("raw", table)
+
+    def typ(c: str) -> str:
+        if c.endswith("_utc"):
+            return "timestamptz"
+        return _TYPES.get(c, "double precision")
+
+    cols = list(df.columns)
+    with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+        cur.execute("CREATE SCHEMA IF NOT EXISTS raw")
+        cur.execute(
+            sql.SQL(
+                "CREATE TABLE IF NOT EXISTS {} ({}, loaded_at_utc timestamptz NOT NULL "
+                "DEFAULT now(), PRIMARY KEY ({}))"
+            ).format(
+                ident,
+                sql.SQL(", ").join(
+                    sql.SQL("{} {}{}").format(
+                        sql.Identifier(c),
+                        sql.SQL(typ(c)),
+                        sql.SQL(" NOT NULL") if c in pk else sql.SQL(""),
+                    )
+                    for c in cols
+                ),
+                sql.SQL(", ").join(map(sql.Identifier, pk)),
+            )
+        )
+        cur.execute(
+            sql.SQL(
+                "CREATE TEMP TABLE _incoming (LIKE {} INCLUDING DEFAULTS) ON COMMIT DROP"
+            ).format(ident)
+        )
+        _copy(cur, sql.Identifier("_incoming"), df)
+        names = sql.SQL(", ").join(map(sql.Identifier, cols))
+        updates = sql.SQL(", ").join(
+            sql.SQL("{} = excluded.{}").format(sql.Identifier(c), sql.Identifier(c))
+            for c in [*[c for c in cols if c not in pk], "loaded_at_utc"]
+        )
+        cur.execute(
+            sql.SQL(
+                "INSERT INTO {} AS t ({}) SELECT {} FROM _incoming "
+                "ON CONFLICT ({}) DO UPDATE SET {} WHERE ({}) IS DISTINCT FROM ({})"
+            ).format(
+                ident,
+                names,
+                names,
+                sql.SQL(", ").join(map(sql.Identifier, pk)),
+                updates,
+                sql.SQL(", ").join(sql.SQL("t.{}").format(sql.Identifier(c)) for c in cols),
+                sql.SQL(", ").join(sql.SQL("excluded.{}").format(sql.Identifier(c)) for c in cols),
+            )
+        )
+        return cur.rowcount

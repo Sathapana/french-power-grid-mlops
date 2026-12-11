@@ -7,7 +7,11 @@ every warehouse test runs on real data, quirks included:
   - multi-version tr revisions from several collector runs (as_of leakage test)
 Regions: FR + 11 (Ile-de-France, has the sentinel) + 24, to stay under 1 MB per file.
 
+Weather (ADR-0008): all 12 stations (France needs at least 10), 2026-10-01 .. 2026-12-09, so
+autumn DST and one complete month for the coverage test.
+
     uv run python scripts/make_ci_fixture.py [--archive data/archive] [--raw data/raw]
+    uv run python scripts/make_ci_fixture.py --only weather
 """
 
 from __future__ import annotations
@@ -32,7 +36,12 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--raw", type=Path, default=Path("data/raw"))
     ap.add_argument("--archive", type=Path, default=Path("data/archive"))
+    ap.add_argument("--only", choices=["grid", "weather"])
     a = ap.parse_args()
+    if a.only != "grid":
+        weather(a.raw / "weather")
+    if a.only == "weather":
+        return
 
     for key in ("national_cons_def", "regional_cons_def"):
         df = pd.read_parquet(a.raw / f"{key}.parquet")
@@ -57,6 +66,17 @@ def main() -> None:
         runs = df["ingested_at_utc"].nunique()
         kb = dest.stat().st_size / 1e3
         print(f"{dest}: {len(df):,} rows from {runs} collector runs, {kb:.0f} kB")
+
+
+def weather(raw: Path) -> None:
+    lo, hi = pd.Timestamp("2026-10-01", tz="UTC"), pd.Timestamp("2026-12-10", tz="UTC")
+    for name in ("meteofrance_obs", "openmeteo_previous_runs"):
+        df = pd.read_parquet(raw / f"{name}.parquet")
+        df = df[(df["ts_utc"] >= lo) & (df["ts_utc"] < hi)]
+        dest = OUT / "weather" / f"{name}.parquet"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        df.to_parquet(dest, index=False, compression="zstd")
+        print(f"{dest}: {len(df):,} rows, {dest.stat().st_size / 1e3:.0f} kB")
 
 
 if __name__ == "__main__":

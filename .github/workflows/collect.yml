@@ -41,3 +41,11 @@ jobs:
           test -n "$HF_TOKEN" || { echo "::error::HF_TOKEN secret is not set"; exit 1; }
           test -n "$GRIDCAST_STORE" || { echo "::error::GRIDCAST_STORE variable is not set"; exit 1; }
           uv run gridcast collect --lookback-hours "$LOOKBACK_HOURS" | tee -a "$GITHUB_STEP_SUMMARY"
+      # After the tr step on purpose: a weather outage must never cost a tr snapshot.
+      - name: snapshot weather forecast
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GRIDCAST_STORE: ${{ vars.GRIDCAST_STORE }}
+        run: |
+          set -o pipefail
+          uv run gridcast weather-snapshot | tee -a "$GITHUB_STEP_SUMMARY"

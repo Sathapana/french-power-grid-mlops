@@ -49,3 +49,18 @@ def test_append_is_idempotent_and_adds_new_columns(table, quarter_hours):
     )
     assert pg.load_append_idempotent(dsn, table, later) == 4
     assert _count(table) == 8
+
+
+def test_upsert_updates_only_changed_rows(table):
+    import pandas as pd
+
+    ts = pd.date_range("2026-12-01", periods=3, freq="h", tz="UTC")
+    df = pd.DataFrame({"station_id": "75114001", "ts_utc": ts, "temp_c": [1.0, 2.0, 3.0]})
+    dsn = pg.dsn_from_env()
+    assert pg.load_upsert(dsn, table, df, ["station_id", "ts_utc"]) == 3
+    assert pg.load_upsert(dsn, table, df, ["station_id", "ts_utc"]) == 0  # unchanged: no-op
+    df.loc[1, "temp_c"] = 2.5  # Météo-France corrected one hour
+    assert pg.load_upsert(dsn, table, df, ["station_id", "ts_utc"]) == 1
+    with psycopg.connect(dsn) as conn:
+        got = conn.execute(f"SELECT temp_c FROM raw.{table} ORDER BY ts_utc").fetchall()
+    assert [r[0] for r in got] == [1.0, 2.5, 3.0]

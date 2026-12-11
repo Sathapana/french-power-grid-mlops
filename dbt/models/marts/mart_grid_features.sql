@@ -61,6 +61,14 @@ select
     l168.consumption_mw                                             as lag_168h_mw,
     l336.consumption_mw                                             as lag_336h_mw,
     rolling.mean_d9_to_d2_mw,
+    -- Weather (ADR-0008). temp_obs_c is realised weather: training and "oracle weather"
+    -- replays only. temp_fc_c is the forecast an issue at issue_at_utc could have used
+    -- (NULL before Open-Meteo's archive starts, mid-January 2024).
+    wx.temp_obs_c,
+    wx.temp_fc_c,
+    wx.fc_lead_days,
+    wx.wind_fc_ms,
+    wx.cloud_fc_pct,
     -- RTE's own day-ahead forecast: a baseline to beat, never a model input.
     cur.rte_forecast_d1_mw
 from latest as cur
@@ -74,3 +82,5 @@ left join latest as l336
     on l336.region_code = cur.region_code and l336.ts_utc = cur.ts_utc - interval '336 hours'
 left join rolling
     on rolling.region_code = cur.region_code and rolling.ts_utc = cur.ts_utc
+left join {{ ref('int_weather_features') }} as wx
+    on wx.region_code = cur.region_code and wx.ts_utc = cur.ts_utc

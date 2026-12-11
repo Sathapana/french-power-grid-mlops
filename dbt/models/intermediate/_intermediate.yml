@@ -23,3 +23,22 @@ models:
     data_tests:
       - unique_combination:
           columns: [region_code, target_year, month, day_type, slot_of_day]
+
+  - name: int_weather_hourly
+    description: >
+      Hourly observed and forecast weather per region, plus France ('FR') as the
+      population-weighted mean of the 12 stations (NULL when fewer than 10 reported).
+    data_tests:
+      - unique_combination:
+          columns: [region_code, ts_utc]
+
+  - name: int_weather_features
+    description: >
+      Weather on the 30-min grid. temp_fc_c is the forecast lead a D-1 12:00 Paris issue could
+      have used (nearest of 1 or 2 days to the lead needed from the 00 UTC run of D-1).
+    data_tests:
+      - unique_combination:
+          columns: [region_code, ts_utc]
+    columns:
+      - name: needed_lead_h
+        data_tests: [not_null]

@@ -6,6 +6,16 @@ seeds:
     columns:
       - name: holiday_date
         data_tests: [unique, not_null]
+  - name: weather_stations
+    description: >
+      One Météo-France station per region (main airport/synoptic station of the largest city)
+      and the region's population (INSEE populations légales 2021, thousands, rounded) used
+      to weight the national temperature. ADR-0008.
+    columns:
+      - name: region_code
+        data_tests: [unique, not_null]
+      - name: station_id
+        data_tests: [unique, not_null]
   - name: known_data_gaps
     description: >
       Allowlist of verified, permanent upstream gaps (per Paris date; region_code '*' = all).

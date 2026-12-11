@@ -13,3 +13,4 @@ data.gouv.fr and Open-Meteo APIs. Where they conflict with `docs/framing-dossier
 | [0005](0005-success-bar-and-alerting.md) | Success bar against RTE; alert rule (amended: severity >= 1), cooldown, DQ blocking, labelling |
 | [0006](0006-zero-card-hosting.md) | No credit card: GitHub Actions + Hugging Face Hub and a Space; no AWS |
 | [0007](0007-level1-models-and-promotion.md) | Level 1 models (MSTL + holidays), rolling relative bands, model-card promotion, golden replays |
+| [0008](0008-weather-covariates.md) | Weather: one station per region, population-weighted France; honest forecast = nearest archived lead to what D-1 00 UTC can give |

@@ -37,3 +37,8 @@ seeds:
       +column_types:
         holiday_date: date
         holiday_name: text
+    weather_stations:
+      +column_types:
+        region_code: text
+        station_id: text
+        department: text
