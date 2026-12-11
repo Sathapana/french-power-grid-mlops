@@ -128,7 +128,8 @@ def test_rebuilt_rows_match_the_dbt_mart(target):
     load["consumption_mw"] = load["consumption_mw"].astype(float)
     obs["temp_c"] = obs["temp_c"].astype(float)
     fc = mart[["region_code", "ts_utc", "temp_fc_c"]].rename(columns={"temp_fc_c": "value"})
-    rows = L.mart_rows(load, L.weather_grid(obs, stations()), fc, target)
+    regions = [r for r in F.REGIONS if r in set(mart["region_code"])]  # CI slice: 3 series
+    rows = L.mart_rows(load, L.weather_grid(obs, stations()), fc, target, regions)
 
     key = ["region_code", "ts_utc"]
     want = mart[mart["paris_date"] == pd.Timestamp(target)].set_index(key).sort_index()
