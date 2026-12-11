@@ -1,8 +1,14 @@
 """Model card: what gets promoted, exported to the HF model repo and used by the issuer.
 
-MSTL is refit at every issue, so the deployable artifact is the recipe (model name and
-parameters) plus the band calibration frozen at export time, not a weights file
-(ADR-0007). The ``production`` tag on the model repo marks the card the issuer uses.
+Two kinds of card:
+
+- ``ModelCard`` (MSTL, ADR-0007): MSTL is refit at every issue, so the artifact is the
+  recipe plus the band calibration frozen at export time, not a weights file.
+- ``GbmCard`` (LightGBM, ADR-0010): ``model.json`` plus one booster per quantile under
+  ``lgbm/``, the reconciliation matrix and the per-region conformal corrections.
+
+The ``production`` tag on the model repo marks the card the issuer uses; other tags (e.g.
+``mstl-baseline``) keep earlier cards issuable side by side.
 
 Sources: a local path to ``model.json``, or ``hf:<owner>/<repo>[@<revision>]`` (default
 revision: ``production``).
@@ -19,6 +25,7 @@ import numpy as np
 import pandas as pd
 
 from gridcast.models import build
+from gridcast.models.conformal import CQR
 from gridcast.models.intervals import RelativeBand, fit_band
 
 PRODUCTION_TAG = "production"
@@ -48,6 +55,54 @@ class ModelCard:
     @classmethod
     def from_json(cls, text: str) -> ModelCard:
         return cls(**json.loads(text))
+
+
+@dataclass(frozen=True)
+class GbmCard:
+    model: str
+    version: str
+    kind: str
+    features: list
+    regions: list  # hierarchy order: France first, then the 12 regions
+    quantiles: list
+    num_boost_round: int
+    params: dict
+    train_start: str
+    train_end: str
+    reconcile: str
+    projection: list  # P, 12 x 13: bottom-level reconciled q50 = P @ base q50
+    cqr: dict  # region -> [c_lo, c_hi, n]
+    calib_window: str
+    backtest: dict
+    created_at_utc: str
+    root: str = ""  # local folder holding model.json and lgbm/; not serialized
+
+    BOOSTER_DIR = "lgbm"
+
+    def forecaster(self):
+        from gridcast.models.gbm import QuantileGBM
+
+        return QuantileGBM.load(Path(self.root) / self.BOOSTER_DIR, self.quantiles)
+
+    def corrections(self) -> dict[str, CQR]:
+        return {r: CQR(float(v[0]), float(v[1]), int(v[2])) for r, v in self.cqr.items()}
+
+    def booster_files(self) -> list[str]:
+        from gridcast.models.gbm import QuantileGBM
+
+        return [f"{self.BOOSTER_DIR}/{QuantileGBM.file_name(q)}" for q in self.quantiles]
+
+    def to_json(self) -> str:
+        d = asdict(self)
+        d.pop("root")
+        return json.dumps(d, indent=2, default=str)
+
+
+def card_from_json(text: str, root: str = ""):
+    d = json.loads(text)
+    if d.get("kind") == "lgbm":
+        return GbmCard(**d, root=root)
+    return ModelCard(**d)
 
 
 def card_from_backtest(backtest_dir: Path, model: str | None = None) -> ModelCard:
@@ -115,35 +170,90 @@ the honest live-shadow track is scored from issued forecasts.
 """
 
 
-def export_card(card: ModelCard, repo_id: str, token: str | None = None) -> str:
-    """Push model.json + README.md in one commit and move the ``production`` tag to it."""
+def gbm_readme(card: GbmCard) -> str:
+    b = card.backtest
+    return f"""---
+tags: [time-series, forecasting, electricity, france, lightgbm, quantile-regression]
+license: mit
+---
+# gridcast day-ahead load model: LightGBM, France + 12 regions
+
+Production card for the [french-power-grid-mlops](https://github.com/Sathapana/french-power-grid-mlops)
+forecaster. Version `{card.version}`.
+
+One LightGBM booster per quantile (q05/q50/q95) for all 13 series, trained on
+{card.train_start}..{card.train_end} on the scale-free target (load / mean of days D-9..D-2).
+France and the regions are made coherent ({card.reconcile.upper()} reconciliation) and the
+90% band is conformalized per region (CQR, window {card.calib_window}).
+
+| Backtest, France ({b["track"]} load track, weather: {b["weather"]}) | Value |
+|---|---|
+| Period | {b["start"]} .. {b["end"]} ({b["n_days"]} days) |
+| MAE | {b["mae_mw"]:.0f} MW (RTE day-ahead: {b["rte_d1_mae_mw"]:.0f} MW) |
+| MAPE | {b["mape_pct"]:.2f}% |
+| Mean pinball (q05/q50/q95) | {b["pinball_mw"]:.0f} MW |
+| 90% band coverage | {b["coverage90"]:.1%} |
+
+Files: `model.json` (card, reconciliation matrix, conformal corrections) and
+`lgbm/q05.txt`, `lgbm/q50.txt`, `lgbm/q95.txt` (LightGBM text models).
+
+Weather: Météo-France observations (Etalab 2.0) and Open-Meteo forecasts (CC BY 4.0).
+"""
+
+
+def export_card(
+    card,
+    repo_id: str,
+    token: str | None = None,
+    keep_previous_as: str | None = None,
+) -> str:
+    """Push the card (and its booster files) in one commit and move ``production`` to it.
+
+    ``keep_previous_as``: tag the commit ``production`` pointed to before, so the previous
+    card stays loadable as ``hf:<repo>@<tag>`` (an existing tag of that name is kept).
+    """
     from huggingface_hub import CommitOperationAdd, HfApi
 
     api = HfApi(token=token or os.environ.get("HF_TOKEN") or None)  # "" means anonymous
     api.create_repo(repo_id, repo_type="model", exist_ok=True)
-    info = api.create_commit(
-        repo_id,
-        repo_type="model",
-        operations=[
-            CommitOperationAdd("model.json", card.to_json().encode()),
-            CommitOperationAdd("README.md", readme(card).encode()),
-        ],
-        commit_message=f"promote {card.version}",
-    )
+    ops = [CommitOperationAdd("model.json", card.to_json().encode())]
+    if isinstance(card, GbmCard):
+        ops.append(CommitOperationAdd("README.md", gbm_readme(card).encode()))
+        ops += [CommitOperationAdd(f, str(Path(card.root) / f)) for f in card.booster_files()]
+    else:
+        ops.append(CommitOperationAdd("README.md", readme(card).encode()))
     refs = api.list_repo_refs(repo_id, repo_type="model")
-    if any(t.name == PRODUCTION_TAG for t in refs.tags):
+    tags = {t.name: t.target_commit for t in refs.tags}
+    if keep_previous_as and PRODUCTION_TAG in tags and keep_previous_as not in tags:
+        api.create_tag(
+            repo_id, tag=keep_previous_as, revision=tags[PRODUCTION_TAG], repo_type="model"
+        )
+    info = api.create_commit(
+        repo_id, repo_type="model", operations=ops, commit_message=f"promote {card.version}"
+    )
+    if PRODUCTION_TAG in tags:
         api.delete_tag(repo_id, tag=PRODUCTION_TAG, repo_type="model")
     api.create_tag(repo_id, tag=PRODUCTION_TAG, revision=info.oid, repo_type="model")
     return info.oid
 
 
-def load_card(source: str) -> ModelCard:
+def load_card(source: str):
+    """A ``ModelCard`` or ``GbmCard`` from a model.json path or ``hf:<repo>[@<rev>]``.
+
+    For a LightGBM card the booster files are downloaded next to model.json.
+    """
     if source.startswith("hf:"):
-        from huggingface_hub import hf_hub_download
+        from huggingface_hub import hf_hub_download, snapshot_download
 
         repo, _, rev = source[3:].partition("@")
-        path = hf_hub_download(
-            repo, "model.json", repo_type="model", revision=rev or PRODUCTION_TAG
-        )
-        return ModelCard.from_json(Path(path).read_text())
-    return ModelCard.from_json(Path(source).read_text())
+        rev = rev or PRODUCTION_TAG
+        path = Path(hf_hub_download(repo, "model.json", repo_type="model", revision=rev))
+        text = path.read_text()
+        if json.loads(text).get("kind") == "lgbm":
+            root = snapshot_download(
+                repo, repo_type="model", revision=rev, allow_patterns=["model.json", "lgbm/*"]
+            )
+            return card_from_json(text, root=root)
+        return card_from_json(text)
+    path = Path(source)
+    return card_from_json(path.read_text(), root=str(path.parent))

@@ -3,6 +3,10 @@ name: issue
 # Daily day-ahead issuance (live-shadow track). The forecast for D uses tr data *as known
 # at D-1 12:00 Europe/Paris*, whatever time this job actually starts, so a late cron run
 # is still honest. 11:40 UTC is after noon Paris in both winter (12:40) and summer (13:40).
+#
+# Two models issue side by side: `production` (LightGBM, France + 12 regions, ADR-0010;
+# also downloads ~110 MB of Météo-France observations) and `mstl-baseline` (Level 1 MSTL,
+# France). Each is idempotent per model version; one failing does not stop the other.
 on:
   schedule:
     - cron: "40 11 * * *"
@@ -30,7 +34,7 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked --no-default-groups --group models
-      - name: issue forecast
+      - name: issue forecast (production)
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           GRIDCAST_STORE: ${{ vars.GRIDCAST_STORE }}
@@ -42,5 +46,17 @@ jobs:
           test -n "$GRIDCAST_STORE" || { echo "::error::GRIDCAST_STORE variable is not set"; exit 1; }
           test -n "$GRIDCAST_MODEL_REPO" || { echo "::error::GRIDCAST_MODEL_REPO variable is not set"; exit 1; }
           args=(--store "$GRIDCAST_STORE" --model "hf:$GRIDCAST_MODEL_REPO")
+          if [ -n "$TARGET_DATE" ]; then args+=(--target-date "$TARGET_DATE"); fi
+          uv run gridcast issue "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: issue forecast (mstl-baseline)
+        if: ${{ !cancelled() }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GRIDCAST_STORE: ${{ vars.GRIDCAST_STORE }}
+          GRIDCAST_MODEL_REPO: ${{ vars.GRIDCAST_MODEL_REPO }}
+          TARGET_DATE: ${{ inputs.target_date }}
+        run: |
+          set -o pipefail
+          args=(--store "$GRIDCAST_STORE" --model "hf:$GRIDCAST_MODEL_REPO@mstl-baseline")
           if [ -n "$TARGET_DATE" ]; then args+=(--target-date "$TARGET_DATE"); fi
           uv run gridcast issue "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"

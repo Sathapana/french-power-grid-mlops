@@ -14,7 +14,8 @@ import pandas as pd
 from gridcast.features import _bridge_days
 from gridcast.holidays import public_holidays
 
-MODELS = ["lgbm_national", "lgbm_global", "mstl", "rte_d1"]
+MODELS = ["lgbm_wls_cqr", "lgbm_global", "mstl", "rte_d1"]
+BANDED = ["lgbm_wls_cqr", "mstl"]  # 90% coverage reported for these
 
 
 def latest_gbm(root: Path = Path("data/backtest")) -> Path:
@@ -40,14 +41,17 @@ def main() -> None:
         "Christmas week (24 Dec-1 Jan)": (md >= 1224) | (md == 101),
     }
     pts["abs_err"] = (pts["y"] - pts["q50"]).abs()
+    pts["inside"] = (pts["y"] >= pts["q05"]) & (pts["y"] <= pts["q95"])
     rows = {}
     for name, mask in groups.items():
         g = pts[mask.to_numpy()]
+        cov = g[g["model"].isin(BANDED)].groupby("model")["inside"].mean().round(3)
         rows[name] = {
             **g.groupby("model")["abs_err"].mean().round().astype(int).reindex(MODELS).to_dict(),
+            **{f"cov_{m}": float(cov.get(m, float("nan"))) for m in BANDED},
             "days": int(g["target_date"].nunique()),
         }
-    table = pd.DataFrame(rows).T[[*MODELS, "days"]]
+    table = pd.DataFrame(rows).T[[*MODELS, *(f"cov_{m}" for m in BANDED), "days"]]
     print(table.to_string())
     (d / "report.json").write_text(json.dumps(rows, indent=2))
 

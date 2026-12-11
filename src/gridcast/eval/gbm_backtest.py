@@ -11,9 +11,10 @@ Protocol:
   like MSTL's.
 - Models: ``lgbm_global`` (one model, 12 regions + France, scale-free target),
   ``lgbm_national`` (France rows only), ``lgbm_bottom_up`` (France = sum of the 12 regional
-  q50s from lgbm_global; point only). ``*_cb`` variants keep q50 and replace the raw
-  quantiles with the same rolling relative band MSTL uses, to separate point accuracy from
-  calibration.
+  q50s from lgbm_global; point only).
+- Post-processing (ADR-0010), on rolling windows of past errors only:
+  ``lgbm_global_cqr`` (raw q50, conformalized q05/q95 per region) and ``lgbm_wls_cqr``
+  (WLS-reconciled so France = sum of regions, then conformalized): the serving pipeline.
 
 France is compared with MSTL, persistence, the calendar band and RTE on common slots, using
 an existing MSTL backtest's points.
@@ -31,8 +32,10 @@ import pandas as pd
 
 from gridcast import features as F
 from gridcast.eval import metrics
-from gridcast.eval.backtest import WINDOW_DAYS, add_bands, score
+from gridcast.eval.backtest import score
+from gridcast.models.conformal import rolling_cqr
 from gridcast.models.gbm import QuantileGBM
+from gridcast.models.reconcile import rolling_reconcile
 
 
 @dataclass(frozen=True)
@@ -44,6 +47,8 @@ class GbmBacktestConfig:
     num_boost_round: int = 400
     track: str = "historical"
     weather: str = "forecast_honest"
+    reconcile: str = "wls"
+    calib_window_days: int = 56
 
 
 def refit_dates(cfg: GbmBacktestConfig) -> list[pd.Timestamp]:
@@ -101,16 +106,25 @@ def bottom_up(pts: pd.DataFrame) -> pd.DataFrame:
     return out.assign(region_code="FR", model="lgbm_bottom_up", q05=np.nan, q95=np.nan)
 
 
+def postprocess(pts: pd.DataFrame, cfg: GbmBacktestConfig) -> pd.DataFrame:
+    """Add ``lgbm_global_cqr`` and ``lgbm_wls_cqr`` rows (all regions) to ``pts``."""
+    g = pts[pts["model"] == "lgbm_global"].drop(columns="model")
+    w = cfg.calib_window_days
+    cqr = rolling_cqr(g, w).assign(model="lgbm_global_cqr")
+    rec = rolling_reconcile(g, F.REGIONS[1:], cfg.reconcile, w)
+    rec_cqr = rolling_cqr(rec, w).assign(model=f"lgbm_{cfg.reconcile}_cqr")
+    keep = list(pts.columns)
+    return pd.concat([pts, cqr[keep], rec_cqr[keep]], ignore_index=True)
+
+
 def national_comparison(pts: pd.DataFrame, mstl_points: pd.DataFrame) -> pd.DataFrame:
-    """France rows of every model in one frame: LightGBM (raw and banded) + MSTL backtest."""
+    """France rows of every model in one frame: LightGBM variants + the MSTL backtest."""
     fr = pts[(pts["region_code"] == "FR") & (pts["model"] != "lgbm_bottom_up")]
     fr = fr.drop(columns="region_code")
-    banded = add_bands(fr.copy(), WINDOW_DAYS)
-    banded["model"] = banded["model"] + "_cb"
     other = mstl_points[
         mstl_points["target_date"].between(fr["target_date"].min(), fr["target_date"].max())
     ]
-    return pd.concat([fr, banded, other], ignore_index=True)
+    return pd.concat([fr, other], ignore_index=True)
 
 
 def national_scores(comp: pd.DataFrame, bu: pd.DataFrame) -> dict:
@@ -128,35 +142,57 @@ def national_scores(comp: pd.DataFrame, bu: pd.DataFrame) -> dict:
     return scores
 
 
-def regional_scores(pts: pd.DataFrame, df: pd.DataFrame) -> dict:
-    """Per region: lgbm_global vs t-168h persistence (regions have no RTE forecast)."""
-    g = pts[pts["model"] == "lgbm_global"].merge(
+def regional_scores(pts: pd.DataFrame, df: pd.DataFrame, model: str) -> dict:
+    """Per region: ``model`` vs t-168h persistence (regions have no RTE forecast), on the
+    slots every post-processed variant covers."""
+    common = set(pts.loc[pts["model"] == model, "ts_utc"])
+    g = pts[(pts["model"] == model) & pts["ts_utc"].isin(common)].merge(
         df[["region_code", "ts_utc", "lag_168h_mw"]], on=["region_code", "ts_utc"], how="left"
     )
+    raw = pts[(pts["model"] == "lgbm_global") & pts["ts_utc"].isin(common)]
+    raw_cov = {
+        reg: metrics.coverage(x["y"], x["q05"], x["q95"]) for reg, x in raw.groupby("region_code")
+    }
     out = {}
     for reg, x in g.groupby("region_code"):
-        x = x.dropna(subset=["y", "q50", "lag_168h_mw"])
+        x = x.dropna(subset=["y", "q05", "q50", "q95", "lag_168h_mw"])
         out[reg] = {
-            "mae_mw": metrics.mae(x["y"], x["q50"]),
-            "mape_pct": metrics.mape(x["y"], x["q50"]),
-            "coverage90_raw": metrics.coverage(x["y"], x["q05"], x["q95"]),
+            **metrics.summarize(x["y"], x["q05"], x["q50"], x["q95"]),
+            "coverage90_raw": raw_cov.get(reg),
             "persistence_mae_mw": metrics.mae(x["y"], x["lag_168h_mw"]),
             "n_slots": len(x),
         }
     return out
 
 
+COVERAGE_BAND = (0.87, 0.93)
+
+
+def choose_champion(nat: dict, coherent: set[str]) -> str:
+    """Lowest pinball among the models that meet the product requirements: coherent
+    (France = sum of regions) and France coverage inside ``COVERAGE_BAND``. Falls back to
+    the lowest pinball of all LightGBM models if none qualifies."""
+    ours = {k: v for k, v in nat.items() if k.startswith("lgbm") and "pinball_mw" in v}
+    ok = {
+        k: v
+        for k, v in ours.items()
+        if k in coherent and COVERAGE_BAND[0] <= v["coverage90"] <= COVERAGE_BAND[1]
+    }
+    pool = ok or ours
+    return min(pool, key=lambda k: pool[k]["pinball_mw"])
+
+
 def summarize(cfg, pts, imps, comp, bu, df, mstl_id) -> dict:
     nat = national_scores(comp, bu)
-    ours = {k: v for k, v in nat.items() if k.startswith("lgbm") and "pinball_mw" in v}
+    champion = choose_champion(nat, {f"lgbm_{cfg.reconcile}_cqr"})
     return {
         "backtest_id": datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ"),
         "kind": "gbm",
         "config": {k: str(v) for k, v in cfg.__dict__.items()},
         "mstl_backtest_id": mstl_id,
         "national": nat,
-        "regional": regional_scores(pts, df),
-        "champion": min(ours, key=lambda k: ours[k]["pinball_mw"]),
+        "regional": regional_scores(pts, df, champion),
+        "champion": champion,
         "importance_last_refit": {
             i["model"]: dict(
                 list({k: v for k, v in i.items() if k not in ("model", "refit")}.items())[:10]
@@ -202,7 +238,7 @@ def log_to_mlflow(summary: dict, out_dir: Path, tracking_uri: str) -> list[str]:
                 )
                 mlflow.log_params(cfg)
                 mlflow.log_metrics({k: float(v) for k, v in m.items()})
-                if name == "lgbm_global":
+                if name == summary["champion"]:
                     for reg, rm in summary["regional"].items():
                         mlflow.log_metric(f"region_{reg}_mae_mw", float(rm["mae_mw"]))
                 mlflow.log_artifact(str(out_dir / "summary.json"))

@@ -136,10 +136,17 @@ def log_backtest(backtest_dir: Path, mlflow_uri: str) -> list[str]:
     return bt.log_to_mlflow(summary, Path(backtest_dir), mlflow_uri)
 
 
-def latest_backtest(out_root: Path = BACKTEST_DIR) -> Path:
-    runs = sorted(p for p in Path(out_root).glob("*/summary.json"))
+def latest_backtest(out_root: Path = BACKTEST_DIR, kind: str = "mstl") -> Path:
+    """Newest backtest dir of ``kind``: "mstl" (``gridcast backtest``) or "gbm"."""
+    import json
+
+    runs = sorted(
+        p
+        for p in Path(out_root).glob("*/summary.json")
+        if json.loads(p.read_text()).get("kind", "mstl") == kind
+    )
     if not runs:
-        raise FileNotFoundError(f"no backtest under {out_root}; run `gridcast backtest` first")
+        raise FileNotFoundError(f"no {kind} backtest under {out_root}")
     return runs[-1].parent
 
 
@@ -158,12 +165,103 @@ def export_model(repo_id=None, backtest_dir=None, model=None, local_path=None):
     return out
 
 
-def promote(card_path, repo_id):
-    """Push a committed model card to the HF model repo and tag it ``production``."""
+def promote(card_path, repo_id, keep_previous_as=None):
+    """Push a model card (and, for LightGBM, the boosters next to it) to the HF model repo
+    and tag it ``production``; optionally tag the previous production card."""
     from gridcast.hub import export_card, load_card
 
     card = load_card(str(card_path))
-    return {"version": card.version, "hf_repo": repo_id, "hf_commit": export_card(card, repo_id)}
+    commit = export_card(card, repo_id, keep_previous_as=keep_previous_as)
+    out = {"version": card.version, "hf_repo": repo_id, "hf_commit": commit}
+    if keep_previous_as:
+        out["previous_tagged_as"] = keep_previous_as
+    return out
+
+
+def train_gbm(backtest_dir=None, out_dir="data/model/lgbm", train_end=None):
+    """Fit the production LightGBM on the whole mart and freeze its calibration (ADR-0010).
+
+    The boosters are trained on Paris dates train_start..``train_end`` (default: the last
+    date in the mart) with observed temperatures, like every backtest refit. Reconciliation
+    weights and conformal corrections come from the gbm backtest's last
+    ``calib_window_days`` of *out-of-sample* errors, so they describe forecast errors, not
+    training fit.
+    """
+    import json
+
+    from gridcast import features as F
+    from gridcast import pg
+    from gridcast.eval.gbm_backtest import GbmBacktestConfig
+    from gridcast.hub import GbmCard
+    from gridcast.models.conformal import fit_cqr_by_region
+    from gridcast.models.gbm import DEFAULT_PARAMS, QuantileGBM
+    from gridcast.models.reconcile import fit_projection, reconcile_frame
+
+    bt = Path(backtest_dir) if backtest_dir else latest_backtest(kind="gbm")
+    summary = json.loads((bt / "summary.json").read_text())
+    defaults = GbmBacktestConfig()
+    conf = summary["config"]
+    train_start = pd.Timestamp(conf.get("train_start", str(defaults.train_start)))
+    rounds = int(conf.get("num_boost_round", defaults.num_boost_round))
+    method = conf.get("reconcile", defaults.reconcile)
+    window = int(conf.get("calib_window_days", defaults.calib_window_days))
+
+    df = F.load_mart(pg.dsn_from_env(), start=str((train_start - timedelta(days=21)).date()))
+    end = pd.Timestamp(train_end) if train_end else df["paris_date"].max()
+    usable = df["mean_d9_to_d2_mw"].notna() & df["lag_336h_mw"].notna()
+    rows = usable & df["paris_date"].between(train_start, end) & df["consumption_mw"].notna()
+    model = QuantileGBM(num_boost_round=rounds).fit(
+        F.build_features(df, "obs")[rows], F.target_ratio(df)[rows]
+    )
+    out = Path(out_dir)
+    model.save(out / GbmCard.BOOSTER_DIR)
+
+    pts = pd.read_parquet(bt / "points_regional.parquet")
+    base = pts[pts["model"] == "lgbm_global"].drop(columns="model")
+    bottom = F.REGIONS[1:]
+    P = fit_projection(base, bottom, method, window)
+    last = base["target_date"].max()
+    cal = base[base["target_date"] > last - pd.Timedelta(days=window)]
+    complete = cal.groupby("ts_utc")["region_code"].transform("size") == len(F.REGIONS)
+    rec = reconcile_frame(cal[complete], P, bottom)
+    cqr = fit_cqr_by_region(rec, window)
+    champion = summary["champion"]
+    m = summary["national"][champion]
+    card = GbmCard(
+        model=champion,
+        version=f"{champion}-{pd.Timestamp(end):%Y%m%d}-{summary['backtest_id']}",
+        kind="lgbm",
+        features=list(F.FEATURES),
+        regions=list(F.REGIONS),
+        quantiles=list(model.quantiles),
+        num_boost_round=rounds,
+        params=dict(DEFAULT_PARAMS),
+        train_start=str(train_start.date()),
+        train_end=str(pd.Timestamp(end).date()),
+        reconcile=method,
+        projection=P.tolist(),
+        cqr={r: [c.c_lo, c.c_hi, c.n] for r, c in cqr.items()},
+        calib_window=f"{rec['target_date'].min():%Y-%m-%d}..{last:%Y-%m-%d}",
+        backtest={
+            "id": summary["backtest_id"],
+            "start": conf["start"],
+            "end": conf["end"],
+            "track": conf["track"],
+            "weather": conf["weather"],
+            **m,
+            "rte_d1_mae_mw": summary["national"]["rte_d1"]["mae_mw"],
+        },
+        created_at_utc=pd.Timestamp.now(tz="UTC").isoformat(),
+        root=str(out),
+    )
+    (out / "model.json").write_text(card.to_json())
+    return {
+        "dir": str(out),
+        "version": card.version,
+        "train_rows": int(rows.sum()),
+        "train_end": card.train_end,
+        "cqr": card.cqr,
+    }
 
 
 def issue(store_uri, model_source, target=None, force=False):
@@ -266,7 +364,18 @@ def weather_snapshot(store_uri: str):
 
 
 # --- Weekend 5: LightGBM quantile models (ADR-0009) ---------------------------------------
-def backtest_gbm(start, end, refit_months=3, num_boost_round=400, mlflow_uri=None, mstl_dir=None):
+def backtest_gbm(
+    start,
+    end,
+    refit_months=3,
+    num_boost_round=400,
+    mlflow_uri=None,
+    mstl_dir=None,
+    reuse_points=None,
+):
+    """LightGBM backtest. ``reuse_points``: a previous gbm backtest dir whose raw model
+    points are post-processed again without retraining (same config otherwise)."""
+    import json
     import sys
 
     from gridcast import features, pg
@@ -276,11 +385,23 @@ def backtest_gbm(start, end, refit_months=3, num_boost_round=400, mlflow_uri=Non
         start=start, end=end, refit_months=refit_months, num_boost_round=num_boost_round
     )
     df = features.load_mart(pg.dsn_from_env(), start=str(cfg.train_start - timedelta(days=21)))
-    pts, imps = gb.run(cfg, df, log=lambda m: print(m, file=sys.stderr, flush=True))
+    if reuse_points:
+        prev = Path(reuse_points)
+        pts = pd.read_parquet(prev / "points_regional.parquet")
+        pts = pts[pts["model"].isin(["lgbm_global", "lgbm_national"])]
+        old = json.loads((prev / "summary.json").read_text())
+        imps = [
+            {"model": m, "refit": "reused", **v} for m, v in old["importance_last_refit"].items()
+        ]
+    else:
+        pts, imps = gb.run(cfg, df, log=lambda m: print(m, file=sys.stderr, flush=True))
     bu = gb.bottom_up(pts)
+    pts = gb.postprocess(pts, cfg)
     mstl_dir = Path(mstl_dir) if mstl_dir else latest_backtest()
     comp = gb.national_comparison(pts, pd.read_parquet(mstl_dir / "points.parquet"))
     summary = gb.summarize(cfg, pts, imps, comp, bu, df, mstl_dir.name)
+    if reuse_points:
+        summary["reused_points_from"] = Path(reuse_points).name
     out = gb.save(pd.concat([pts, bu], ignore_index=True), comp, summary, BACKTEST_DIR)
     if mlflow_uri:
         summary["mlflow_run_ids"] = gb.log_to_mlflow(summary, out, mlflow_uri)

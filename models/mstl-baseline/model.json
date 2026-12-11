@@ -1,0 +1,32 @@
+{
+  "model": "mstl",
+  "params": {
+    "train_weeks": 8,
+    "season_lengths": [
+      48,
+      336
+    ]
+  },
+  "version": "mstl-20261209T232958Z",
+  "band_lo": -0.05557403360717914,
+  "band_hi": 0.09161304050881104,
+  "band_n": 1344,
+  "band_window": "2026-11-11..2026-12-08",
+  "backtest": {
+    "id": "20261209T232958Z",
+    "start": "2024-01-01",
+    "end": "2026-12-08",
+    "track": "historical",
+    "weather": "none",
+    "mae_mw": 1523.1845252500557,
+    "mape_pct": 2.909830829875898,
+    "pinball_mw": 416.2558393392785,
+    "coverage90": 0.8732741713109502,
+    "winkler90_mw": 9743.50510785615,
+    "mae_ratio_vs_rte": 1.167624873191467,
+    "n_slots": 51497,
+    "n_days": 1073,
+    "rte_d1_mae_mw": 1304.515311571548
+  },
+  "created_at_utc": "2026-12-09T23:30:23.220075+00:00"
+}

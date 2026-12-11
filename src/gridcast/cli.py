@@ -125,11 +125,31 @@ def promote(
         "models/production/model.json"
     ),
     repo: Annotated[str, typer.Option(envvar="GRIDCAST_MODEL_REPO", help="HF model repo id.")] = "",
+    keep_previous_as: Annotated[
+        str | None, typer.Option(help="Tag the current production card with this name first.")
+    ] = None,
 ) -> None:
-    """Push the committed model card to the HF model repo and move its `production` tag."""
+    """Push a model card to the HF model repo and move its `production` tag.
+
+    A LightGBM card needs its boosters next to it (``lgbm/`` beside model.json).
+    """
     if not repo:
         raise typer.BadParameter("give --repo or set GRIDCAST_MODEL_REPO")
-    _echo(jobs.promote(card, repo))
+    _echo(jobs.promote(card, repo, keep_previous_as))
+
+
+@app.command("train-gbm")
+def train_gbm(
+    backtest_dir: Annotated[
+        Path | None, typer.Option(help="gbm backtest to calibrate from (default: latest).")
+    ] = None,
+    out_dir: Annotated[Path, typer.Option(help="Writes model.json and lgbm/ here.")] = Path(
+        "data/model/lgbm"
+    ),
+    train_end: Annotated[str | None, typer.Option(help="Last training date.")] = None,
+) -> None:
+    """Fit the production LightGBM on the whole mart; freeze its calibration (ADR-0010)."""
+    _echo(jobs.train_gbm(backtest_dir, out_dir, train_end))
 
 
 @app.command()
@@ -215,10 +235,20 @@ def backtest_gbm(
     mstl_dir: Annotated[
         Path | None, typer.Option(help="MSTL backtest to compare with (default: latest).")
     ] = None,
+    reuse_points: Annotated[
+        Path | None,
+        typer.Option(help="Re-run only the post-processing on this gbm backtest's points."),
+    ] = None,
 ) -> None:
-    """LightGBM quantile backtest with honest weather, all regions + France (ADR-0009)."""
+    """LightGBM quantile backtest with honest weather, all regions + France (ADR-0009/0010)."""
     _echo(
         jobs.backtest_gbm(
-            _date(start), _date(end), refit_months, num_boost_round, mlflow_uri, mstl_dir
+            _date(start),
+            _date(end),
+            refit_months,
+            num_boost_round,
+            mlflow_uri,
+            mstl_dir,
+            reuse_points,
         )
     )

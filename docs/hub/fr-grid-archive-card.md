@@ -30,7 +30,7 @@ every hour; nothing in it is ever rewritten.
 |---|---|---|
 | `national_tr_revisions` | one *version* of a 15-min national éCO2mix value, stamped `ingested_at_utc` | hourly collector |
 | `regional_tr_revisions` | the same for the 12 metropolitan regions (`region_code` = INSEE code) | hourly collector |
-| `forecasts` | one half-hour of a day-ahead forecast (`q05`, `q50`, `q95`), issued at D-1 12:00 Paris | daily issue job |
+| `forecasts` | one half-hour of one region's day-ahead forecast (`q05`, `q50`, `q95`), issued at D-1 12:00 Paris; `model_version` tells the models apart (LightGBM: France + 12 regions; MSTL baseline: France) | daily issue job |
 | `weather_forecast_snapshots` | the Open-Meteo forecast for one station-hour, as served at `fetched_at_utc` | hourly collector |
 
 **Why revisions.** RTE publishes real-time (`tr`) éCO2mix values and then overwrites them in
@@ -44,4 +44,6 @@ To rebuild that view, keep for each key the latest row with `ingested_at_utc <= 
   Etalab 2.0.
 - Weather forecasts: [Open-Meteo](https://open-meteo.com/), CC BY 4.0. The free API is for
   non-commercial use only.
+- Weather observations (model inputs, not stored here): Météo-France via
+  [data.gouv.fr](https://www.data.gouv.fr/), Licence Ouverte / Etalab 2.0.
 - Forecasts: produced by gridcast from the data above.

@@ -1,8 +1,9 @@
 """Forecast API: serves what the daily issuer wrote; it never trains or refits.
 
-- ``GET /predict?date=YYYY-MM-DD&region=FR``: the latest issued forecast for that Paris
-  date: 46/48 slots with q05/q50/q95, the model version, the issue time and the data
-  as-of time.
+- ``GET /predict?date=YYYY-MM-DD&region=FR``: the latest forecast the production model
+  issued for that Paris date (any model's latest if the production model issued none):
+  46/48 slots with q05/q50/q95, the model version, the issue time and the data as-of time.
+  Regions: ``FR`` and, for a LightGBM card, the 12 INSEE region codes.
 - ``GET /health``: 200 when the forecast store and the model card are readable; the
   warehouse is checked too when ``GRIDCAST_PG_DSN`` is set, but only reported.
 - ``GET /metrics``: Prometheus metrics (request latency and counts, plus forecast age).
@@ -30,7 +31,6 @@ from gridcast.issue import latest_forecast
 from gridcast.store import open_store
 
 CACHE_SECONDS = 300
-REGIONS = {"FR"}  # the 12 regions arrive in Level 2
 
 app = FastAPI(title="gridcast", version="0.3.0", description=__doc__)
 Instrumentator().instrument(app).expose(app, include_in_schema=False)
@@ -95,13 +95,22 @@ def health() -> JSONResponse:
 @app.get("/predict")
 def predict(
     target: Annotated[date, Query(alias="date", description="Paris date D, YYYY-MM-DD")],
-    region: Annotated[str, Query(description="Region code; Level 1 serves FR only")] = "FR",
+    region: Annotated[str, Query(description="FR or an INSEE region code, e.g. 11")] = "FR",
 ) -> dict:
-    if region not in REGIONS:
-        raise HTTPException(404, f"region {region!r} not served yet (Level 1: FR only)")
-    df = _cached(f"fc:{target}", lambda: latest_forecast(_store(), target))
-    if df is None:
-        raise HTTPException(404, f"no forecast issued for {target}")
+    card = _card()
+    regions = set(getattr(card, "regions", ["FR"]))
+    if region not in regions:
+        raise HTTPException(404, f"region {region!r} not served (served: {sorted(regions)})")
+
+    def load():
+        df = latest_forecast(_store(), target, version=card.version)
+        return df if df is not None else latest_forecast(_store(), target)
+
+    df = _cached(f"fc:{target}", load)
+    if df is not None:
+        df = df[df["region_code"] == region]
+    if df is None or df.empty:
+        raise HTTPException(404, f"no forecast issued for {target} and region {region}")
     first = df.iloc[0]
     issued = pd.Timestamp(first["issued_at_utc"])
     FORECAST_AGE.labels(str(target)).set(

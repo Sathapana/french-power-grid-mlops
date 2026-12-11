@@ -1,6 +1,6 @@
 # ADR-0009: LightGBM quantile models with honest weather
 
-**Status:** accepted (2026-12-11). Level 2, weekend 5. Not yet serving: promotion is weekend 6.
+**Status:** accepted (2026-12-11). Level 2, weekend 5. Calibration, reconciliation and serving: [ADR-0010](0010-calibration-reconciliation-serving.md).
 
 ## Model
 - **LightGBM**, one booster per quantile (5%, 50%, 95%), 400 rounds, 63 leaves, learning

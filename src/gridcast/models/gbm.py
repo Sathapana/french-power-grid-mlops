@@ -7,6 +7,7 @@ holds (separately trained quantile models can cross).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -58,3 +59,27 @@ class QuantileGBM:
         return pd.Series(b.feature_importance("gain"), index=b.feature_name()).sort_values(
             ascending=False
         )
+
+    @staticmethod
+    def file_name(q: float) -> str:
+        return f"q{round(q * 100):02d}.txt"
+
+    def save(self, directory: Path) -> list[Path]:
+        """One LightGBM text model per quantile (keeps the pandas categories of ``region``)."""
+        directory = Path(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        paths = []
+        for q, b in self.boosters.items():
+            path = directory / self.file_name(q)
+            b.save_model(str(path))
+            paths.append(path)
+        return paths
+
+    @classmethod
+    def load(cls, directory: Path, quantiles=QUANTILES) -> QuantileGBM:
+        import lightgbm as lgb
+
+        m = cls(quantiles=tuple(quantiles))
+        for q in m.quantiles:
+            m.boosters[q] = lgb.Booster(model_file=str(Path(directory) / cls.file_name(q)))
+        return m
