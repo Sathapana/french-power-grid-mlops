@@ -263,3 +263,25 @@ def weather_snapshot(store_uri: str):
     from gridcast.store import open_store
 
     return snapshot_forecast(open_store(store_uri))
+
+
+# --- Weekend 5: LightGBM quantile models (ADR-0009) ---------------------------------------
+def backtest_gbm(start, end, refit_months=3, num_boost_round=400, mlflow_uri=None, mstl_dir=None):
+    import sys
+
+    from gridcast import features, pg
+    from gridcast.eval import gbm_backtest as gb
+
+    cfg = gb.GbmBacktestConfig(
+        start=start, end=end, refit_months=refit_months, num_boost_round=num_boost_round
+    )
+    df = features.load_mart(pg.dsn_from_env(), start=str(cfg.train_start - timedelta(days=21)))
+    pts, imps = gb.run(cfg, df, log=lambda m: print(m, file=sys.stderr, flush=True))
+    bu = gb.bottom_up(pts)
+    mstl_dir = Path(mstl_dir) if mstl_dir else latest_backtest()
+    comp = gb.national_comparison(pts, pd.read_parquet(mstl_dir / "points.parquet"))
+    summary = gb.summarize(cfg, pts, imps, comp, bu, df, mstl_dir.name)
+    out = gb.save(pd.concat([pts, bu], ignore_index=True), comp, summary, BACKTEST_DIR)
+    if mlflow_uri:
+        summary["mlflow_run_ids"] = gb.log_to_mlflow(summary, out, mlflow_uri)
+    return {"dir": str(out), **{k: summary[k] for k in ("champion", "national", "regional")}}

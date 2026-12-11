@@ -11,8 +11,11 @@ tracked in MLflow; a daily job issues forecasts to the Hub; a FastAPI service se
 7 golden-event replays run in CI. Open item for the L1 exit gate: 2 weeks of collector
 history. Level 2, weekend 4 done: hourly weather for 12 regional stations (observations since
 2020, archived 1-/2-day-lead forecasts since 2024, live snapshots every collector run) is in
-the warehouse and the feature mart ([ADR-0008](docs/adr/0008-weather-covariates.md)). Next:
-LightGBM quantile models (see the [roadmap](#roadmap)).
+the warehouse and the feature mart ([ADR-0008](docs/adr/0008-weather-covariates.md)).
+Weekend 5 done: LightGBM quantile models with honest weather reach **0.88 × RTE's MAE** for
+France over 2024-02 .. 2026-11, against MSTL's 1.14 ([ADR-0009](docs/adr/0009-lightgbm-quantile-models.md)).
+Next (weekend 6): calibrated intervals, MinT reconciliation, and promoting the model to the
+live issuer.
 
 ## Why the collector comes first
 
@@ -124,6 +127,8 @@ PREFECT_API_URL=http://localhost:4200/api uv run python flows/gridcast_flows.py 
 MLFLOW_TRACKING_URI=http://localhost:5000 uv run gridcast backtest --start 2024-01-01 --end 2026-08-31
 uv run gridcast export-model --local-path models/production/model.json
 uv run gridcast golden                         # add --build to re-cut fixtures from the warehouse
+uv run gridcast backtest-gbm                   # LightGBM, 12 quarterly refits, all regions (~40 min)
+uv run python scripts/gbm_report.py            # error by season, holidays, bridge days, Christmas
 
 # Issue a forecast into a local archive, then serve it
 uv run gridcast issue --store local:data/archive --model models/production/model.json
@@ -161,7 +166,8 @@ one. An external cron service calls `workflow_dispatch` every hour (collect) and
 
 ```
 src/gridcast/   ingest/ (odre, normalize, revision_log, collect, backfill, holidays, weather),
-                models/ (persistence, MSTL, bands), eval/ (metrics, backtest, golden),
+                models/ (persistence, MSTL, LightGBM, bands), eval/ (metrics, backtest, gbm_backtest, golden),
+                features.py (day-ahead features),
                 forecast.py (the one forecast path), issue.py, alerts.py, hub.py (model card),
                 serve/api.py (FastAPI), timegrid.py, holidays.py, store.py, pg.py, jobs.py, cli.py
 dbt/            models (staging / intermediate / marts), macros (as_of), seeds, tests

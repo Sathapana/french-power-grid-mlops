@@ -32,6 +32,7 @@ flows = [
 ]
 # Forecasting models: needed by the daily issuance job as well as the backtest.
 models = [
+    "lightgbm>=4.5",
     "statsforecast>=2.0",
 ]
 # MLflow tracking client (the server runs in docker compose with a Postgres backend).

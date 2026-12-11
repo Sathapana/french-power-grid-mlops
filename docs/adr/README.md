@@ -14,3 +14,4 @@ data.gouv.fr and Open-Meteo APIs. Where they conflict with `docs/framing-dossier
 | [0006](0006-zero-card-hosting.md) | No credit card: GitHub Actions + Hugging Face Hub and a Space; no AWS |
 | [0007](0007-level1-models-and-promotion.md) | Level 1 models (MSTL + holidays), rolling relative bands, model-card promotion, golden replays |
 | [0008](0008-weather-covariates.md) | Weather: one station per region, population-weighted France; honest forecast = nearest archived lead to what D-1 00 UTC can give |
+| [0009](0009-lightgbm-quantile-models.md) | LightGBM quantile models, scale-free target, one global model for 12 regions + France; 0.88 × RTE MAE with honest weather, bands not yet calibrated |

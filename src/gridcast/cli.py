@@ -203,3 +203,22 @@ def load_weather(
 def weather_snapshot(store: StoreOpt = "local:data/archive") -> None:
     """Archive the Open-Meteo forecast as served now (live track, ADR-0008)."""
     _echo(jobs.weather_snapshot(store))
+
+
+@app.command("backtest-gbm")
+def backtest_gbm(
+    start: Annotated[str, typer.Option(help="First scored Paris date.")] = "2024-02-01",
+    end: Annotated[str, typer.Option(help="Last scored Paris date.")] = "2026-11-30",
+    refit_months: Annotated[int, typer.Option(min=1, max=12)] = 3,
+    num_boost_round: Annotated[int, typer.Option(min=10)] = 400,
+    mlflow_uri: Annotated[str | None, typer.Option(envvar="MLFLOW_TRACKING_URI")] = None,
+    mstl_dir: Annotated[
+        Path | None, typer.Option(help="MSTL backtest to compare with (default: latest).")
+    ] = None,
+) -> None:
+    """LightGBM quantile backtest with honest weather, all regions + France (ADR-0009)."""
+    _echo(
+        jobs.backtest_gbm(
+            _date(start), _date(end), refit_months, num_boost_round, mlflow_uri, mstl_dir
+        )
+    )
