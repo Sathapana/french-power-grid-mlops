@@ -1,0 +1,48 @@
+name: archive-card
+
+# The archive's dataset card lives in git (docs/hub/fr-grid-archive-card.md) and is uploaded
+# as the Hub repo's README.md whenever it changes. Its `configs` split the archive into one
+# table per schema; without them the Hub's dataset viewer reads every Parquet file as a single
+# table and fails on the first schema mismatch.
+on:
+  push:
+    branches: [main]
+    paths: ["docs/hub/fr-grid-archive-card.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked --no-default-groups
+      - name: upload dataset card
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GRIDCAST_STORE: ${{ vars.GRIDCAST_STORE }}
+        run: |
+          test -n "$HF_TOKEN" || { echo "::error::HF_TOKEN secret is not set"; exit 1; }
+          case "$GRIDCAST_STORE" in
+            hf:*) REPO="${GRIDCAST_STORE#hf:}" ;;
+            *) echo "::error::GRIDCAST_STORE must be hf:<owner>/<repo>"; exit 1 ;;
+          esac
+          uv run python - "$REPO" <<'EOF'
+          import sys
+          from huggingface_hub import HfApi
+
+          info = HfApi().upload_file(
+              path_or_fileobj="docs/hub/fr-grid-archive-card.md",
+              path_in_repo="README.md",
+              repo_id=sys.argv[1],
+              repo_type="dataset",
+              commit_message="dataset card: one viewer config per table",
+          )
+          print(info)
+          EOF
