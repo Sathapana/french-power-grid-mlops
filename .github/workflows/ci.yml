@@ -47,6 +47,8 @@ jobs:
           uv run gridcast load-weather --raw-dir tests/fixtures/ci/weather
       - name: dbt build (models + tests)
         run: uv run gridcast dbt build
+      - name: live feature rebuild matches the dbt mart
+        run: uv run pytest -m warehouse
 
   docker:
     runs-on: ubuntu-latest

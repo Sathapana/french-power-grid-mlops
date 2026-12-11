@@ -146,7 +146,7 @@ uv run gridcast backtest-gbm                   # LightGBM, 12 quarterly refits, 
 uv run gridcast backtest-gbm --reuse-points data/backtest/<id>   # post-processing only (~2 min)
 uv run python scripts/gbm_report.py            # error and coverage by season, holidays, Christmas
 uv run gridcast train-gbm                      # production boosters + frozen calibration -> data/model/lgbm
-uv run pytest -m postgres tests/test_live_features.py   # live feature rebuild == dbt mart
+uv run pytest -m warehouse                     # live feature rebuild == dbt mart
 
 # Issue a forecast into a local archive, then serve it
 uv run gridcast issue --store local:data/archive --model data/model/lgbm/model.json

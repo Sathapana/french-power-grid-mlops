@@ -71,5 +71,6 @@ testpaths = ["tests"]
 markers = [
     "live: hits the real ODRE API (deselected by default; run with -m live)",
     "postgres: needs a running Postgres at GRIDCAST_PG_DSN",
+    "warehouse: needs the dbt-built warehouse in that Postgres (run after dbt build)",
 ]
-addopts = "-m 'not live and not postgres'"
+addopts = "-m 'not live and not postgres and not warehouse'"

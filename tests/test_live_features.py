@@ -85,8 +85,13 @@ def test_snapshot_paths_before_t0_newest_first():
     assert got == [paths[0], paths[2]]
 
 
-@pytest.mark.postgres
-@pytest.mark.parametrize("target", [date(2025, 1, 15), date(2025, 10, 26), date(2026, 7, 14)])
+@pytest.mark.warehouse
+@pytest.mark.parametrize(
+    "target",
+    # winter weekday, autumn DST, 14 July (full warehouse); DST + ordinary day (CI slice)
+    [date(2025, 1, 15), date(2025, 10, 26), date(2026, 7, 14), date(2026, 10, 25),
+     date(2026, 11, 26)],
+)  # fmt: skip
 def test_rebuilt_rows_match_the_dbt_mart(target):
     import psycopg
 
@@ -112,6 +117,12 @@ def test_rebuilt_rows_match_the_dbt_mart(target):
     )
     mart = F.load_mart(pg.dsn_from_env(), start=str(lo.date()))
     mart = mart[mart["paris_date"] <= pd.Timestamp(target)]
+    if (
+        mart.empty
+        or mart["paris_date"].min() > lo
+        or mart["paris_date"].max() < pd.Timestamp(target)
+    ):
+        pytest.skip(f"the warehouse does not cover {lo.date()}..{target}")
     for df in (load, obs):
         df["ts_utc"] = pd.to_datetime(df["ts_utc"], utc=True).astype("datetime64[us, UTC]")
     load["consumption_mw"] = load["consumption_mw"].astype(float)
