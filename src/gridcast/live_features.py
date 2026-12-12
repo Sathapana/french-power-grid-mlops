@@ -169,22 +169,59 @@ def _scale(load: pd.DataFrame, keys: pd.DataFrame) -> np.ndarray:
     return out
 
 
+MORNING_SLOTS = 24  # 00:00..11:30 Paris, as mart_grid_features.load_d1_morning_mw
+
+
+def _morning_utc(day: pd.Timestamp) -> pd.DatetimeIndex:
+    """Every UTC slot of ``day``'s morning (00:00..11:30 Paris): 24, or 22/26 on DST days."""
+    start = pd.Timestamp(day.date()).tz_localize(PARIS)
+    end = (pd.Timestamp(day.date()) + pd.Timedelta(hours=12)).tz_localize(PARIS)
+    return pd.date_range(start, end, freq="30min", inclusive="left").tz_convert("UTC")
+
+
 def _d1_morning_load(load: pd.DataFrame, keys: pd.DataFrame) -> np.ndarray:
-    """Mean D-1 morning load (00:00..11:30 Paris, slot < 24) per region."""
+    """Mean D-1 morning load (00:00..11:30 Paris) per region, as the mart computes it.
+
+    The mart always has the whole morning; live, the last slots may not be collected yet
+    at issue time, and their mean would lean towards the night. A partial morning is
+    completed with the shape of D-8 (same weekday, complete):
+    mean(known) * mean(D-8 morning) / mean(D-8 at the known Paris times). No slot known:
+    D-8's morning.
+    """
     if load.empty:
         return np.full(len(keys), np.nan)
-    paris = pd.DatetimeIndex(load["ts_utc"]).tz_convert(PARIS).tz_localize(None)
-    slot = paris.hour * 2 + paris.minute // 30
-    morning = load.loc[slot < 24, ["region_code", "consumption_mw"]].assign(
-        paris_date=paris[slot < 24].normalize()
+    known = load.dropna(subset=["consumption_mw"]).drop_duplicates(
+        ["region_code", "ts_utc"], keep="last"
     )
-    if morning.empty:
-        return np.full(len(keys), np.nan)
-    means = morning.groupby(["region_code", "paris_date"])["consumption_mw"].mean()
-    d1_keys = pd.MultiIndex.from_arrays(
-        [keys["region_code"], keys["paris_date"] - pd.Timedelta(days=1)]
+    mw = known.set_index(["region_code", "ts_utc"])["consumption_mw"].astype(float)
+    out: dict = {}
+    for region, day in set(zip(keys["region_code"], keys["paris_date"], strict=True)):
+        d1 = _morning_utc(day - pd.Timedelta(days=1))
+        d8 = _morning_utc(day - pd.Timedelta(days=8))
+        cur, ref = (
+            pd.Series(
+                mw.reindex(pd.MultiIndex.from_arrays([[region] * len(ts), ts])).to_numpy(),
+                index=ts,
+            )
+            for ts in (d1, d8)
+        )
+        if cur.notna().all() or ref.isna().all():
+            out[(region, day)] = cur.mean()  # complete (the mart's value), or nothing to scale by
+            continue
+        if cur.isna().all():
+            out[(region, day)] = ref.mean()
+            continue
+        # The same Paris wall-clock times a week earlier (exactly 7 days in Paris time).
+        wall = lambda ts: ts.tz_convert(PARIS).tz_localize(None)  # noqa: E731
+        ref_wall = pd.Series(ref.to_numpy(), index=wall(ref.index)).groupby(level=0).mean()
+        cur_wall = pd.Series(cur.to_numpy(), index=wall(cur.index)).dropna()
+        same = ref_wall.reindex(cur_wall.index - pd.Timedelta(days=7)).dropna()
+        ok = len(same) == len(cur_wall) and same.mean() > 0
+        out[(region, day)] = cur_wall.mean() * ref.mean() / same.mean() if ok else cur_wall.mean()
+    return np.array(
+        [out[(r, d)] for r, d in zip(keys["region_code"], keys["paris_date"], strict=True)],
+        dtype=float,
     )
-    return means.reindex(d1_keys).to_numpy(dtype=float)
 
 
 def mart_rows(

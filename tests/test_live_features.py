@@ -273,3 +273,52 @@ def test_rebuilt_rows_match_the_dbt_mart(target):
     pd.testing.assert_frame_equal(
         f_got.loc[tgt].sort_index(), f_want.loc[tgt].sort_index(), check_exact=False, rtol=1e-9
     )
+
+
+def _shaped_load(first: str, last: str, level: dict) -> pd.DataFrame:
+    """FR load = level(Paris date) * (1 + slot/48): one shape, a level per day."""
+    ts = pd.date_range(first, last, freq="30min", tz="UTC", inclusive="left")
+    paris = ts.tz_convert("Europe/Paris")
+    slot = paris.hour * 2 + paris.minute // 30
+    lv = np.array([level.get(str(d.date()), 1.0) for d in paris])
+    return pd.DataFrame(
+        {"region_code": "FR", "ts_utc": ts, "consumption_mw": 50_000 * lv * (1 + slot / 48)}
+    )
+
+
+def _morning(load: pd.DataFrame, day: str) -> float:
+    paris = load["ts_utc"].dt.tz_convert("Europe/Paris")
+    m = (paris.dt.date.astype(str) == day) & (paris.dt.hour < 12)
+    return float(load.loc[m, "consumption_mw"].mean())
+
+
+def test_a_partial_d1_morning_is_completed_with_the_shape_of_a_week_earlier():
+    load = _shaped_load("2026-11-25", "2026-12-12", {"2026-12-10": 1.1})
+    keys = pd.DataFrame({"region_code": ["FR"], "paris_date": [pd.Timestamp("2026-12-11")]})
+    full = _morning(load, "2026-12-10")
+    assert L._d1_morning_load(load, keys)[0] == pytest.approx(full)  # complete: the mart's mean
+
+    paris = load["ts_utc"].dt.tz_convert("Europe/Paris")
+    late = (paris.dt.date.astype(str) == "2026-12-10") & (paris.dt.hour >= 9)
+    partial = load[~late]  # 09:00..11:30 Paris not collected yet
+    naive = float(
+        load.loc[
+            ~late & (paris.dt.date.astype(str) == "2026-12-10") & (paris.dt.hour < 12),
+            "consumption_mw",
+        ].mean()
+    )  # noqa: E501
+    assert naive < full * 0.97  # what averaging the known slots alone would give
+    assert L._d1_morning_load(partial, keys)[0] == pytest.approx(full)
+
+    none = load[~(paris.dt.date.astype(str) == "2026-12-10")]
+    assert L._d1_morning_load(none, keys)[0] == pytest.approx(_morning(load, "2026-12-03"))
+
+
+def test_d1_morning_on_dst_days_matches_the_mart_rows():
+    load = _shaped_load("2026-10-10", "2026-10-28", {})
+    for target in ("2026-10-26",):  # D-1 = 25 Oct: 02:00..02:30 Paris twice, 26 slots
+        keys = pd.DataFrame({"region_code": ["FR"], "paris_date": [pd.Timestamp(target)]})
+        assert L._d1_morning_load(load, keys)[0] == pytest.approx(_morning(load, "2026-10-25"))
+    load = _shaped_load("2026-03-15", "2026-04-01", {})
+    keys = pd.DataFrame({"region_code": ["FR"], "paris_date": [pd.Timestamp("2026-03-30")]})
+    assert L._d1_morning_load(load, keys)[0] == pytest.approx(_morning(load, "2026-03-29"))  # 22

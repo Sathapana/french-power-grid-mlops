@@ -22,6 +22,9 @@ Weekend 7 done: `gridcast alert` judges the issued forecasts of all 13 series ev
 `collect`, groups alerts into incidents and appends them to the Hub. Golden replays of the
 served LightGBM cover Storm Ciarán, where only Brittany pages
 ([ADR-0011](docs/adr/0011-regional-alerting-and-golden-replays.md)).
+Retrain (Dec 2026): 6 more features, led by the issue day's morning load, give **879 MW,
+0.68 × RTE's MAE** on the same backtest (from 1,115). The new card is on the shadow track
+until the promotion gate ([ADR-0017](docs/adr/0017-retrain-with-morning-load-and-weather-features.md)).
 Weekend 8 done: a public dashboard shows each issued day's band, median, actuals and RTE
 for any of the 13 series, plus live scores and the alert log. It reads the Hub only. Since
 Docker Spaces now need a paid plan, it is a static page on a free Hugging Face Space,
