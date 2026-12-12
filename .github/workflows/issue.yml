@@ -60,3 +60,21 @@ jobs:
           args=(--store "$GRIDCAST_STORE" --model "hf:$GRIDCAST_MODEL_REPO@mstl-baseline")
           if [ -n "$TARGET_DATE" ]; then args+=(--target-date "$TARGET_DATE"); fi
           uv run gridcast issue "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+      # ADR-0015: a challenger card, if one is tagged, issues on the shadow track. No tag, no
+      # step: card_version fails to find model.json at a missing revision.
+      - name: issue forecast (challenger, shadow track)
+        if: ${{ !cancelled() }}
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GRIDCAST_STORE: ${{ vars.GRIDCAST_STORE }}
+          GRIDCAST_MODEL_REPO: ${{ vars.GRIDCAST_MODEL_REPO }}
+          TARGET_DATE: ${{ inputs.target_date }}
+        run: |
+          set -o pipefail
+          if ! uv run python -c "from gridcast.hub import card_version as v; import os; v('hf:' + os.environ['GRIDCAST_MODEL_REPO'] + '@challenger')" 2>/dev/null; then
+            echo "no challenger tag: nothing on the shadow track" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          args=(--store "$GRIDCAST_STORE" --model "hf:$GRIDCAST_MODEL_REPO@challenger")
+          if [ -n "$TARGET_DATE" ]; then args+=(--target-date "$TARGET_DATE"); fi
+          uv run gridcast issue "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -6,6 +6,7 @@ schedule, retry and log these jobs; none of them contain pipeline logic of their
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import asdict
 from datetime import timedelta
@@ -16,6 +17,16 @@ import pandas as pd
 from gridcast.ingest.odre import DATASETS, OdreClient
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _utc(now=None) -> pd.Timestamp:
+    """``now`` (ISO text or Timestamp; naive means UTC) as a UTC Timestamp; None = now."""
+    if now is None:
+        return pd.Timestamp.now(tz="UTC")
+    t = pd.Timestamp(now)
+    return t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
+
+
 # Editable installs find the project next to src/; containers can point elsewhere.
 DBT_DIR = Path(os.environ.get("GRIDCAST_DBT_DIR", REPO_ROOT / "dbt"))
 CONS_DEF_KEYS = ("national_cons_def", "regional_cons_def")
@@ -165,14 +176,19 @@ def export_model(repo_id=None, backtest_dir=None, model=None, local_path=None):
     return out
 
 
-def promote(card_path, repo_id, keep_previous_as=None):
+def promote(card_path, repo_id, keep_previous_as=None, tag=None):
     """Push a model card (and, for LightGBM, the boosters next to it) to the HF model repo
     and tag it ``production``; optionally tag the previous production card."""
     from gridcast.hub import export_card, load_card
 
     card = load_card(str(card_path))
-    commit = export_card(card, repo_id, keep_previous_as=keep_previous_as)
-    out = {"version": card.version, "hf_repo": repo_id, "hf_commit": commit}
+    commit = export_card(card, repo_id, keep_previous_as=keep_previous_as, tag=tag)
+    out = {
+        "version": card.version,
+        "hf_repo": repo_id,
+        "hf_commit": commit,
+        "tag": tag or "production",
+    }
     if keep_previous_as:
         out["previous_tagged_as"] = keep_previous_as
     return out
@@ -257,6 +273,10 @@ def train_gbm(backtest_dir=None, out_dir="data/model/lgbm", train_end=None):
         root=str(out),
     )
     (out / "model.json").write_text(card.to_json())
+    from gridcast.drift import build_reference
+
+    served = pts[pts["model"] == champion]
+    build_reference(df, served).to_parquet(out / "reference.parquet", index=False)
     return {
         "dir": str(out),
         "version": card.version,
@@ -281,10 +301,56 @@ def alert(store_uri, model_source=None, now=None):
     from gridcast.store import open_store
 
     version = card_version(model_source) if model_source else None
-    if now is not None:
-        now = pd.Timestamp(now)
-        now = now.tz_localize("UTC") if now.tzinfo is None else now.tz_convert("UTC")
-    return monitor.run(open_store(store_uri), version, now)
+    return monitor.run(open_store(store_uri), version, _utc(now) if now is not None else None)
+
+
+def drift(store_uri, model_source, now=None, open_issue=False):
+    """Weekly drift check of the production card, split by weather regime (ADR-0015)."""
+    from gridcast import drift as d
+    from gridcast.hub import load_card
+    from gridcast.store import open_store
+
+    card = load_card(model_source, reference=True)
+    ref_path = Path(card.root) / d.REFERENCE
+    if not ref_path.exists():
+        return {"version": card.version, "skipped": "the card has no drift reference"}
+    now = _utc(now)
+    store = open_store(store_uri)
+    live = d.live_frame(store, card.version, now)
+    if live.empty:
+        return {"version": card.version, "skipped": "no live features issued yet"}
+    report = {
+        "version": card.version,
+        "now_utc": str(now),
+        **d.compare(pd.read_parquet(ref_path), live),
+    }
+    day = now.tz_convert("Europe/Paris").date()
+    store.commit(
+        {
+            f"reports/drift/date={day:%Y-%m-%d}/{card.version}.json": json.dumps(
+                report, indent=1, default=str
+            ).encode()
+        },
+        f"drift report {day} {card.version}",
+    )
+    if open_issue and report["retrain_recommended"]:
+        from gridcast import tracker
+
+        report["issue"] = tracker.drift_issue(tracker.GitHub(), report)
+    return report
+
+
+def gate(store_uri, candidate, production, min_days=None, now=None):
+    """Promotion gate: the candidate card against production on the shadow track."""
+    from gridcast import gate as g
+    from gridcast.hub import card_version
+    from gridcast.store import open_store
+
+    cand, prod = card_version(str(candidate)), card_version(production)
+    now = _utc(now)
+    store = open_store(store_uri)
+    track = g.shadow_track(store, [cand, prod], now) if cand != prod else pd.DataFrame()
+    return g.decide(track, cand, prod, min_days or g.MIN_DAYS)
 
 
 def open_issues(store_uri, space=None):

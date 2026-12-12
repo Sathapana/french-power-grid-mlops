@@ -128,6 +128,9 @@ def promote(
     keep_previous_as: Annotated[
         str | None, typer.Option(help="Tag the current production card with this name first.")
     ] = None,
+    tag: Annotated[
+        str | None, typer.Option(help="Tag to move (default production; challenger = shadow).")
+    ] = None,
 ) -> None:
     """Push a model card to the HF model repo and move its `production` tag.
 
@@ -135,7 +138,45 @@ def promote(
     """
     if not repo:
         raise typer.BadParameter("give --repo or set GRIDCAST_MODEL_REPO")
-    _echo(jobs.promote(card, repo, keep_previous_as))
+    _echo(jobs.promote(card, repo, keep_previous_as, tag))
+
+
+@app.command()
+def drift(
+    store: StoreOpt = "local:data/archive",
+    model: Annotated[
+        str,
+        typer.Option(
+            envvar="GRIDCAST_MODEL_CARD", help="Production card (model.json or hf:<repo>)."
+        ),
+    ] = "data/model/lgbm/model.json",
+    now: Annotated[str | None, typer.Option(help="Check as of this UTC time (ISO).")] = None,
+    open_issue: Annotated[
+        bool, typer.Option(help="Open a GitHub issue if retraining is recommended.")
+    ] = False,
+) -> None:
+    """Weekly drift check by weather regime; writes reports/drift/ to the store (ADR-0015)."""
+    _echo(jobs.drift(store, model, now, open_issue))
+
+
+@app.command()
+def gate(
+    store: StoreOpt = "local:data/archive",
+    candidate: Annotated[Path, typer.Option(help="Card to promote.")] = Path(
+        "models/production/model.json"
+    ),
+    production: Annotated[
+        str, typer.Option(help="Current production card (hf:<repo> or a model.json).")
+    ] = "",
+    min_days: Annotated[int | None, typer.Option(help="Shadow days needed.")] = None,
+) -> None:
+    """Promotion gate (ADR-0015): exit 1 unless the candidate beats production live."""
+    if not production:
+        raise typer.BadParameter("give --production (e.g. hf:<repo>)")
+    out = jobs.gate(store, candidate, production, min_days)
+    _echo(out)
+    if not out["passed"]:
+        raise typer.Exit(1)
 
 
 @app.command("train-gbm")

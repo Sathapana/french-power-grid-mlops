@@ -118,6 +118,8 @@ def test_issues_thirteen_coherent_series(store, card):
     np.testing.assert_allclose(w["FR"], w[F.REGIONS[1:]].sum(axis=1), rtol=1e-9)
     assert (df["q05"] < df["q50"]).all() and (df["q50"] < df["q95"]).all()
     assert (df["data_as_of_utc"] < T0).all()
+    feats = store.list("features/date=2026-12-10/")  # ADR-0015: kept for the drift check
+    assert len(feats) == 1 and len(read_parquet(store, feats[0])) == 13 * 48
 
 
 def test_nothing_after_the_issue_time_is_read(store, card):

@@ -1,15 +1,29 @@
 name: promote
 
-# Promotion is a reviewed git change: the champion's card lands in models/production/ on
-# main (model.json; for LightGBM also lgbm/q05|q50|q95.txt, from `gridcast train-gbm`),
-# and this job pushes it to the HF model repo and moves the `production` tag that the daily
-# issuer reads. The card production pointed to before is tagged `mstl-baseline` the first
-# time (an existing tag is kept), so the Level 1 MSTL keeps issuing as a baseline.
+# Promotion is a reviewed git change (ADR-0010, ADR-0015):
+# - models/challenger/ : a candidate card (model.json + lgbm/ + reference.parquet from
+#   `gridcast train-gbm`). It goes to the HF model repo under the `challenger` tag, and
+#   issue.yml issues it every day next to production: the shadow track.
+# - models/production/ : the card production should serve. Before the `production` tag
+#   moves, the gate (`gridcast gate`) compares it with the current production card on the
+#   days both issued. It needs 28 common days, a lower pinball loss and 87-93% coverage. A
+#   card with production's own version (a metadata edit) passes. The card production pointed
+#   to before is tagged `mstl-baseline` the first time (an existing tag is kept).
 on:
   push:
     branches: [main]
-    paths: ["models/production/**"]
+    paths: ["models/production/**", "models/challenger/**"]
   workflow_dispatch:
+    inputs:
+      card:
+        description: "Which card to push"
+        type: choice
+        options: [production, challenger]
+        default: production
+      skip_gate:
+        description: "Promote without the shadow-track gate (emergency rollback only)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,19 +35,45 @@ concurrency:
 jobs:
   promote:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      GRIDCAST_STORE: ${{ vars.GRIDCAST_STORE }}
+      GRIDCAST_MODEL_REPO: ${{ vars.GRIDCAST_MODEL_REPO }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
       - run: uv sync --locked --no-default-groups
-      - name: push model card to the Hub
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          GRIDCAST_MODEL_REPO: ${{ vars.GRIDCAST_MODEL_REPO }}
+      - name: which cards changed
+        id: changed
         run: |
-          set -o pipefail
           test -n "$HF_TOKEN" || { echo "::error::HF_TOKEN secret is not set"; exit 1; }
           test -n "$GRIDCAST_MODEL_REPO" || { echo "::error::GRIDCAST_MODEL_REPO variable is not set"; exit 1; }
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "${{ inputs.card }}=true" >> "$GITHUB_OUTPUT"
+          else
+            files=$(git diff --name-only HEAD~1 HEAD)
+            echo "$files" | grep -q '^models/production/' && echo "production=true" >> "$GITHUB_OUTPUT"
+            echo "$files" | grep -q '^models/challenger/' && echo "challenger=true" >> "$GITHUB_OUTPUT"
+          fi
+          true
+      - name: push challenger (shadow track)
+        if: steps.changed.outputs.challenger == 'true' && hashFiles('models/challenger/model.json') != ''
+        run: |
+          set -o pipefail
+          uv run gridcast promote --card models/challenger/model.json --tag challenger | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: gate (shadow track vs production)
+        if: steps.changed.outputs.production == 'true' && !inputs.skip_gate
+        run: |
+          set -o pipefail
+          uv run gridcast gate --store "$GRIDCAST_STORE" --candidate models/production/model.json \
+            --production "hf:$GRIDCAST_MODEL_REPO" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: push production
+        if: steps.changed.outputs.production == 'true'
+        run: |
+          set -o pipefail
           uv run gridcast promote --keep-previous-as mstl-baseline | tee -a "$GITHUB_STEP_SUMMARY"

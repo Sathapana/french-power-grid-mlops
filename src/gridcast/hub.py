@@ -213,8 +213,12 @@ def export_card(
     repo_id: str,
     token: str | None = None,
     keep_previous_as: str | None = None,
+    tag: str | None = None,
 ) -> str:
-    """Push the card (and its booster files) in one commit and move ``production`` to it.
+    """Push the card (and its booster files) in one commit and move ``tag`` to it.
+
+    ``tag`` defaults to ``production``; ``challenger`` puts a card on the shadow track
+    (ADR-0015) without touching production.
 
     ``keep_previous_as``: tag the commit ``production`` pointed to before, so the previous
     card stays loadable as ``hf:<repo>@<tag>`` (an existing tag of that name is kept).
@@ -227,6 +231,9 @@ def export_card(
     if isinstance(card, GbmCard):
         ops.append(CommitOperationAdd("README.md", gbm_readme(card).encode()))
         ops += [CommitOperationAdd(f, str(Path(card.root) / f)) for f in card.booster_files()]
+        ref = Path(card.root) / "reference.parquet"  # ADR-0015: drift reference
+        if ref.exists():
+            ops.append(CommitOperationAdd("reference.parquet", str(ref)))
     else:
         ops.append(CommitOperationAdd("README.md", readme(card).encode()))
     refs = api.list_repo_refs(repo_id, repo_type="model")
@@ -235,12 +242,13 @@ def export_card(
         api.create_tag(
             repo_id, tag=keep_previous_as, revision=tags[PRODUCTION_TAG], repo_type="model"
         )
+    tag = tag or PRODUCTION_TAG
     info = api.create_commit(
-        repo_id, repo_type="model", operations=ops, commit_message=f"promote {card.version}"
+        repo_id, repo_type="model", operations=ops, commit_message=f"{tag}: {card.version}"
     )
-    if PRODUCTION_TAG in tags:
-        api.delete_tag(repo_id, tag=PRODUCTION_TAG, repo_type="model")
-    api.create_tag(repo_id, tag=PRODUCTION_TAG, revision=info.oid, repo_type="model")
+    if tag in tags:
+        api.delete_tag(repo_id, tag=tag, repo_type="model")
+    api.create_tag(repo_id, tag=tag, revision=info.oid, repo_type="model")
     return info.oid
 
 
@@ -257,10 +265,11 @@ def card_version(source: str) -> str:
     return json.loads(Path(source).read_text())["version"]
 
 
-def load_card(source: str):
+def load_card(source: str, reference: bool = False):
     """A ``ModelCard`` or ``GbmCard`` from a model.json path or ``hf:<repo>[@<rev>]``.
 
-    For a LightGBM card the booster files are downloaded next to model.json.
+    For a LightGBM card the booster files are downloaded next to model.json, and the drift
+    reference too when ``reference`` (7 MB the daily issuer does not need).
     """
     if source.startswith("hf:"):
         from huggingface_hub import hf_hub_download, snapshot_download
@@ -271,7 +280,11 @@ def load_card(source: str):
         text = path.read_text()
         if json.loads(text).get("kind") == "lgbm":
             root = snapshot_download(
-                repo, repo_type="model", revision=rev, allow_patterns=["model.json", "lgbm/*"]
+                repo,
+                repo_type="model",
+                revision=rev,
+                allow_patterns=["model.json", "lgbm/*"]
+                + (["reference.parquet"] if reference else []),
             )
             return card_from_json(text, root=root)
         return card_from_json(text)

@@ -1,0 +1,37 @@
+name: drift
+
+# ADR-0015: weekly drift check of the production card, split by weather regime. The report
+# goes to reports/drift/ on the Hub; an issue (label gridcast-drift) opens only when the
+# live error, within one regime and season, is beyond anything the backtest showed.
+on:
+  schedule:
+    - cron: "23 7 * * 1" # Mondays, after the weekend's actuals are in
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: drift
+  cancel-in-progress: false
+
+jobs:
+  drift:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked --no-default-groups
+      - name: drift report
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GRIDCAST_STORE: ${{ vars.GRIDCAST_STORE }}
+          GRIDCAST_MODEL_REPO: ${{ vars.GRIDCAST_MODEL_REPO }}
+        run: |
+          set -o pipefail
+          uv run gridcast drift --store "$GRIDCAST_STORE" --model "hf:$GRIDCAST_MODEL_REPO" --open-issue | tee -a "$GITHUB_STEP_SUMMARY"

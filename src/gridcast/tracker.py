@@ -47,7 +47,7 @@ MARK_ALERTS = re.compile(r"<!-- gridcast-alerts: ([\w,]*) -->")
 
 
 class Tracker(Protocol):
-    def issues(self) -> list[dict]: ...
+    def issues(self, label: str = ...) -> list[dict]: ...
     def comments(self, number: int) -> list[dict]: ...
     def create_issue(self, title: str, body: str, labels: list[str]) -> dict: ...
     def comment(self, number: int, body: str) -> dict: ...
@@ -81,8 +81,8 @@ class GitHub:
                 return out
             page += 1
 
-    def issues(self) -> list[dict]:
-        items = self._get_all("/issues", labels=TAG, state="all")
+    def issues(self, label: str = TAG) -> list[dict]:
+        items = self._get_all("/issues", labels=label, state="all")
         return [i for i in items if "pull_request" not in i]
 
     def comments(self, number: int) -> list[dict]:
@@ -305,3 +305,34 @@ def precision(labels: pd.DataFrame, by: str = "M") -> pd.DataFrame:
             }
         )
     return pd.DataFrame(rows)
+
+
+# --- drift: one issue per production version (ADR-0015) ---------------------------------
+DRIFT_TAG = "gridcast-drift"
+MARK_DRIFT = re.compile(r"<!-- gridcast-drift: (\S+) -->")
+
+
+def drift_issue(tracker: Tracker, report: dict) -> dict:
+    """Open an issue when retraining is recommended; later weeks add a comment."""
+    tracker.ensure_labels({DRIFT_TAG: ("e99695", "Weekly drift check: retraining recommended")})
+    version = report["version"]
+    lines = "\n".join(f"- {x}" for x in report["degradation"])
+    covariate = "\n".join(f"- {x}" for x in report["covariate_drift"]) or "- none"
+    text = (
+        f"Week of {report['now_utc'][:10]}: the live error of `{version}` is beyond anything "
+        f"the backtest showed, within the same weather regime and season:\n\n{lines}\n\n"
+        f"Inputs outside the season's range (covariate drift):\n{covariate}\n\n"
+        "Retrain locally (`gridcast backtest-gbm`, `gridcast train-gbm`), commit the card to "
+        "`models/challenger/` for its shadow track, then promote it through the gate."
+    )
+    for issue in tracker.issues(DRIFT_TAG):
+        m = MARK_DRIFT.search(issue.get("body") or "")
+        if m and m.group(1) == version and issue.get("state") == "open":
+            tracker.comment(issue["number"], text)
+            return {"commented": issue["number"]}
+    made = tracker.create_issue(
+        f"Drift: retraining recommended for {version}",
+        f"<!-- gridcast-drift: {version} -->\n{text}\n",
+        [DRIFT_TAG],
+    )
+    return {"opened": made["number"]}

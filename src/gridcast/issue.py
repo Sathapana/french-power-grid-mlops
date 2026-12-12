@@ -126,7 +126,10 @@ def _gbm_forecast(store: Store, card: GbmCard, target: date, t0: pd.Timestamp, o
     out["target_date"] = pd.Timestamp(target)
     out["issue_at_utc"] = t0
     out["data_as_of_utc"] = last_known.min()
+    live = rows[["region_code", "ts_utc"]].assign(target_date=pd.Timestamp(target))
+    live = pd.concat([live, feats[card.features].drop(columns="region")], axis=1)
     meta = {
+        "_features": live,  # ADR-0015: kept for drift checks, written next to the forecast
         "regions": len(card.regions),
         "weather_snapshot": snap_path,
         "obs_last_utc": str(obs["ts_utc"].max()),
@@ -193,8 +196,14 @@ def issue(
     out = fc.assign(model=card.model, model_version=card.version, issued_at_utc=now)[COLUMNS]
     out = out.sort_values(["region_code", "ts_utc"], ignore_index=True)
     path = f"forecasts/date={target:%Y-%m-%d}/{card.version}__{stamp}.parquet"
+    files = {path: to_parquet_bytes(out)}
+    feats = meta.pop("_features", None)
+    if feats is not None:
+        files[f"features/date={target:%Y-%m-%d}/{card.version}__{stamp}.parquet"] = (
+            to_parquet_bytes(feats)
+        )
     store.commit(
-        {path: to_parquet_bytes(out)},
+        files,
         f"issue {target} | {card.version} | as of {t0:%Y-%m-%dT%H:%MZ}",
     )
     return {

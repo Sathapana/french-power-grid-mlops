@@ -35,6 +35,10 @@ Weekend 10 done: a nuclear supply detector models what nuclear *should* produce 
 availability and residual demand, and flags weekday shortfalls. It catches the 19 Jan 2023
 strike, which per-fuel z-scores could not separate from ordinary days, and flags about 2.7
 incidents a year ([ADR-0014](docs/adr/0014-nuclear-supply-detector.md)).
+Weekend 11 done: a weekly drift check splits live errors by weather regime and season, so a
+cold month reads as covariate drift, not as model degradation. A new card earns production
+only through a gate on 28 days of live shadow track against the current one
+([ADR-0015](docs/adr/0015-drift-by-regime-and-promotion-gate.md)).
 
 ## Why the collector comes first
 
@@ -167,6 +171,8 @@ uv run gridcast alert --model data/model/lgbm/model.json   # judge today's/yeste
 uv run pytest -m warehouse                     # live feature rebuild == dbt mart
 uv run python scripts/band_tracking.py         # frozen vs rolling vs tracked bands (ADR-0013)
 uv run gridcast golden-supply                  # nuclear supply detector replays (--build re-cuts)
+uv run gridcast drift --store hf:<you>/fr-grid-archive --model hf:<you>/fr-grid-model
+uv run gridcast gate --store hf:<you>/fr-grid-archive --production hf:<you>/fr-grid-model
 uv run gridcast alert-report --store hf:<you>/fr-grid-archive   # alert precision from labels
 
 # Dashboard (reads the Hub archive; GRIDCAST_STORE=local:data/archive for a local one)
@@ -222,14 +228,16 @@ src/gridcast/   ingest/ (odre, normalize, revision_log, collect, backfill, holid
                 eval/ (metrics, backtest, gbm_backtest, golden, gbm_golden, supply_golden),
                 features.py (day-ahead features), live_features.py (the same rows from the Hub),
                 forecast.py (the one forecast path), issue.py, alerts.py (rule), monitor.py
-                (hourly alert job), supply.py (nuclear supply detector), tracker.py (alert issues, labels, precision), hub.py (model card),
+                (hourly alert job), supply.py (nuclear supply detector), drift.py (drift by regime),
+                gate.py (promotion gate), tracker.py (alert issues, labels, precision), hub.py (model card),
                 serve/api.py (FastAPI), dashboard.py (dashboard data), timegrid.py, holidays.py,
                 store.py, pg.py, jobs.py, cli.py
 app/            streamlit_app.py (public dashboard)
 space/          Dockerfile and card of the HF Space (staged by scripts/deploy_space.py)
 dbt/            models (staging / intermediate / marts), macros (as_of), seeds, tests
 flows/          Prefect flows (thin wrappers over gridcast.jobs)
-models/         production/ (LightGBM card + boosters), mstl-baseline/ (Level 1 card, for the record)
+models/         production/ (LightGBM card, boosters, drift reference), challenger/ (shadow track,
+                when there is one), mstl-baseline/ (Level 1 card, for the record)
 tests/          unit tests, golden replays; -m postgres and -m live suites; fixtures/
 docker/         docker-compose.yml (Postgres, Prefect, MLflow, API), Dockerfile, mlflow.Dockerfile
 docs/           project brief, framing dossier, research, ADRs (docs/adr)
