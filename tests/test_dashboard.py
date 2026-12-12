@@ -219,8 +219,10 @@ def test_backtest_publish_load_and_page(tmp_path, monkeypatch):
     store = LocalStore(tmp_path / "archive")
     jobs.publish_backtest(f"local:{store.root}", bt)
 
+    assert D.latest_backtest_id(store) == "20260101T000000Z"
     points, summary = D.load_backtest(store)
     assert summary["backtest_id"] == "20260101T000000Z"
+    assert D.load_backtest(store, "20260101T000000Z")[0].equals(points)
     assert not points.duplicated(["model", "region_code", "ts_utc"]).any()  # FR kept once
     fr = points[points["region_code"] == "FR"]
     assert set(fr["model"]) == {"rte_d1", "lgbm_wls_cqr"} and len(fr) == 2 * len(ts)

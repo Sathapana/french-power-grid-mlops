@@ -32,21 +32,30 @@ NAMES = {
 }
 
 
+# The run latest.json names, checked every 10 minutes: the caches below are keyed on it, so
+# a new `gridcast publish-backtest` shows up without restarting the app.
+@st.cache_data(ttl=600, show_spinner=False)
+def latest_run(store: str) -> str | None:
+    return D.latest_backtest_id(open_store(store))
+
+
 # cache_resource, not cache_data: 2.2 million rows are shared read-only between sessions
-# instead of being pickled and copied on every rerun (about 40 s each).
-@st.cache_resource(ttl=24 * 3600, show_spinner="Reading the backtest from the Hugging Face Hub…")
-def backtest(store: str) -> tuple[pd.DataFrame, dict]:
-    return D.load_backtest(open_store(store))
+# instead of being pickled and copied on every rerun (about 40 s each). One run at a time.
+@st.cache_resource(
+    ttl=24 * 3600, max_entries=1, show_spinner="Reading the backtest from the Hugging Face Hub…"
+)
+def backtest(store: str, run: str | None) -> tuple[pd.DataFrame, dict]:
+    return D.load_backtest(open_store(store), run)
 
 
 @st.cache_data(ttl=24 * 3600)
-def monthly(store: str, region: str) -> pd.DataFrame:
-    return D.monthly_scores(backtest(store)[0], region)
+def monthly(store: str, run: str | None, region: str) -> pd.DataFrame:
+    return D.monthly_scores(backtest(store, run)[0], region)
 
 
 @st.cache_data(ttl=24 * 3600)
-def alerts(store: str) -> pd.DataFrame:
-    return D.load_backtest_incidents(open_store(store))
+def alerts(store: str, run: str | None) -> pd.DataFrame:
+    return D.load_backtest_incidents(open_store(store), run)
 
 
 @st.cache_resource(ttl=24 * 3600)
@@ -55,7 +64,8 @@ def supply_replay(store: str) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
 
 
 st.title("Backtest: two years and ten months, every model, every day")
-points, summary = backtest(STORE)
+RUN = latest_run(STORE)
+points, summary = backtest(STORE, RUN)
 if points.empty:
     st.info("No backtest has been published to the archive yet (`gridcast publish-backtest`).")
     st.stop()
@@ -150,7 +160,7 @@ line = (
         tooltip=["ts_paris:T", "series:N", alt.Tooltip("mw:Q", format=",.0f")],
     )
 )
-al = alerts(STORE)
+al = alerts(STORE, RUN)
 if len(al):
     hit = al[
         (al["region_code"] == region)
@@ -271,7 +281,7 @@ with c2:
     st.dataframe(scores(here).style.format(fmt, na_rep="-"), width="stretch")
 
 st.subheader("Month by month")
-m = monthly(STORE, region)
+m = monthly(STORE, RUN, region)
 m = m[m["model"].isin(shown or models)].assign(model=lambda d: d["model"].map(NAMES))
 color = alt.Color("model:N", title=None, legend=alt.Legend(orient="bottom"))
 mae = (

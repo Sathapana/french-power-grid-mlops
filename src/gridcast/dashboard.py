@@ -207,14 +207,24 @@ def compact_backtest(points: pd.DataFrame, region: str | None = None) -> pd.Data
     return df.sort_values(["model", "region_code", "ts_utc"]).reset_index(drop=True)
 
 
-def load_backtest(store: Store) -> tuple[pd.DataFrame, dict]:
-    """The published backtest's points (national and regional) and its summary."""
+def latest_backtest_id(store: Store) -> str | None:
+    """The run ``backtests/latest.json`` names, or None before any publish."""
     import json
 
     raw = store.read_bytes(f"{BACKTESTS}latest.json")
-    if raw is None:
+    return None if raw is None else json.loads(raw)["backtest_id"]
+
+
+def load_backtest(store: Store, run: str | None = None) -> tuple[pd.DataFrame, dict]:
+    """A published backtest's points (national and regional) and its summary.
+
+    ``run`` defaults to the latest; the app passes it so that its cache follows a new publish.
+    """
+    import json
+
+    run = run or latest_backtest_id(store)
+    if run is None:
         return pd.DataFrame(columns=BT_COLUMNS), {}
-    run = json.loads(raw)["backtest_id"]
     frames = [read_parquet(store, f"{BACKTESTS}{run}/{f}.parquet") for f in ("points", "regional")]
     points = pd.concat([f for f in frames if f is not None], ignore_index=True)
     summary = json.loads(store.read_bytes(f"{BACKTESTS}{run}/summary.json") or b"{}")
@@ -256,14 +266,11 @@ def day_notes(days: pd.Series) -> pd.Series:
     return out
 
 
-def load_backtest_incidents(store: Store) -> pd.DataFrame:
-    """The live alert rule replayed over the published backtest: one row per alert."""
-    import json
-
-    raw = store.read_bytes(f"{BACKTESTS}latest.json")
-    if raw is None:
+def load_backtest_incidents(store: Store, run: str | None = None) -> pd.DataFrame:
+    """The live alert rule replayed over a published backtest (default: the latest)."""
+    run = run or latest_backtest_id(store)
+    if run is None:
         return pd.DataFrame()
-    run = json.loads(raw)["backtest_id"]
     df = read_parquet(store, f"{BACKTESTS}{run}/incidents.parquet")
     return pd.DataFrame() if df is None else df
 
