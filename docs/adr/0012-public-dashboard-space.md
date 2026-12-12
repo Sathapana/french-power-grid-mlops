@@ -135,6 +135,13 @@ keeps ADR-0006.
   wakes it.
 - **Resources:** about 2.7 GB of memory at most.
 
+**Anomalies in the backtest:** `publish-backtest` also replays the live alert rule over the
+production model's backtest (`monitor.replay_backtest`), with the same rule and the same
+incident grouping, and writes `incidents.parquet` (223 alerts, 108 incidents).
+- Public holidays and DST days are marked, from the dbt seed, at publish time.
+- The Backtest page lists the incidents and marks the alerts on the chart.
+- Selecting an incident moves the chart to its day and to the region it hit hardest.
+
 The hourly static page stays the always-on public face and links to the app, deployed at
 https://french-gridcast.streamlit.app. Both front ends pick a day's band the same way
 (`dashboard.band_version`): production's, or that of the model that issued on a day

@@ -193,7 +193,9 @@ def test_backtest_publish_load_and_page(tmp_path, monkeypatch):
     bt.mkdir(parents=True)
     ts = pd.date_range("2025-12-31 23:00", periods=48 * 62, freq="30min", tz="UTC")
     td = ts.tz_convert("Europe/Paris").normalize().tz_localize(None)
-    base = pd.DataFrame({"ts_utc": ts, "target_date": td, "y": 1000.0})
+    # A little variation: a perfectly flat actual is a DQ flatline to the alert rule.
+    wiggle = np.tile([0.0, 3.0, -2.0, 4.0], len(ts) // 4)
+    base = pd.DataFrame({"ts_utc": ts, "target_date": td, "y": 1000.0 + wiggle})
 
     def model(name, q50, band=True, region=None):
         df = base.assign(model=name, q50=q50, q05=q50 - 50 if band else np.nan,
@@ -203,10 +205,14 @@ def test_backtest_publish_load_and_page(tmp_path, monkeypatch):
     pd.concat([model("rte_d1", 1010.0, band=False), model("lgbm_wls_cqr", 1020.0)]).to_parquet(
         bt / "points.parquet"
     )
-    pd.concat([model("lgbm_wls_cqr", 1020.0, region="FR"),
-               model("lgbm_wls_cqr", 990.0, region="53")]).to_parquet(
+    brittany = model("lgbm_wls_cqr", 990.0, region="53")
+    # 2 Jan, 10:00-14:00 UTC: Brittany 300 MW above a 100 MW band -> alerts at 10:30, 12:30
+    # and 14:30 (2 h cooldown), one incident since each is exactly 2 h after the last.
+    storm = (brittany["ts_utc"] >= "2026-01-02 10:00") & (brittany["ts_utc"] < "2026-01-02 15:00")
+    brittany.loc[storm, "y"] += 290.0
+    pd.concat([model("lgbm_wls_cqr", 1020.0, region="FR"), brittany]).to_parquet(
         bt / "points_regional.parquet"
-    )  # fmt: skip
+    )
     (bt / "summary.json").write_text('{"backtest_id": "20260101T000000Z", "config": {}}')
     store = LocalStore(tmp_path / "archive")
     jobs.publish_backtest(f"local:{store.root}", bt)
@@ -218,9 +224,16 @@ def test_backtest_publish_load_and_page(tmp_path, monkeypatch):
     assert set(fr["model"]) == {"rte_d1", "lgbm_wls_cqr"} and len(fr) == 2 * len(ts)
     m = D.monthly_scores(points, "FR").set_index(["model", "month"])
     jan = pd.Timestamp("2026-01-01")
-    assert m.loc[("lgbm_wls_cqr", jan), "mae_mw"] == pytest.approx(20)
+    assert m.loc[("lgbm_wls_cqr", jan), "mae_mw"] == pytest.approx(18.75)  # |20 - wiggle|
     assert m.loc[("lgbm_wls_cqr", jan), "coverage90"] == 1
     assert np.isnan(m.loc[("rte_d1", jan), "coverage90"])  # no band, no coverage
+
+    al = D.load_backtest_incidents(store)
+    assert list(al["ts_utc"].dt.strftime("%H:%M")) == ["10:30", "12:30", "14:30"]
+    inc = D.incident_list(al)
+    assert len(inc) == 1 and inc.loc[0, "alerts"] == 3 and inc.loc[0, "regions"] == "Bretagne"
+    assert inc.loc[0, "side"] == "above"
+    assert inc.loc[0, "worst_gap_mw"] == pytest.approx(300, abs=5)
 
     testing = pytest.importorskip("streamlit.testing.v1")
     monkeypatch.setenv("GRIDCAST_STORE", f"local:{store.root}")
@@ -228,5 +241,6 @@ def test_backtest_publish_load_and_page(tmp_path, monkeypatch):
     at = testing.AppTest.from_file(str(page), default_timeout=60).run()
     assert not at.exception, at.exception
     assert at.subheader[0].value.startswith("France")
+    assert any(h.value.startswith("Anomalies") for h in at.subheader)
     at.sidebar.selectbox[0].set_value("53").run()
     assert not at.exception and at.subheader[0].value.startswith("Bretagne")

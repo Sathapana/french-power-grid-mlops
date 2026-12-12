@@ -109,7 +109,7 @@ def assign_incidents(new: pd.DataFrame, known: pd.DataFrame) -> pd.DataFrame:
     """incident_id / new_incident for ``new`` alerts, continuing ``known`` incidents.
 
     Within a family, alerts are taken in time order; one joins the incident whose last alert
-    is less than ``COOLDOWN`` before it, otherwise it opens a new incident (its id is the
+    is at most ``COOLDOWN`` before it, otherwise it opens a new incident (its id is the
     family and the first alert's slot).
     """
     out = []
@@ -121,8 +121,10 @@ def assign_incidents(new: pd.DataFrame, known: pd.DataFrame) -> pd.DataFrame:
         for _, row in g.sort_values("ts_utc").iterrows():
             ts = row["ts_utc"]
             gap = cooldown(fam)
-            open_ = [i for i, t in last.items() if pd.Timedelta(0) <= ts - t < gap]
-            near = [i for i, t in last.items() if abs(ts - t) < gap]
+            # <= gap: a series still outside its band re-alerts exactly every COOLDOWN
+            # (alerts.evaluate); with < it would open a new incident, and page, each time.
+            open_ = [i for i, t in last.items() if pd.Timedelta(0) <= ts - t <= gap]
+            near = [i for i, t in last.items() if abs(ts - t) <= gap]
             match = open_ or near
             if match:
                 inc, is_new = sorted(match)[0], False
@@ -215,3 +217,41 @@ def run(store: Store, production_version: str | None, now: pd.Timestamp | None =
         paths=sorted(files),
     )
     return summary
+
+
+def replay_backtest(points: pd.DataFrame, model: str = "lgbm_wls_cqr") -> pd.DataFrame:
+    """The live rule over a backtest: every series and day of ``model``, load alerts only.
+
+    The same ``alerts.evaluate`` per (series, target day) as the hourly job, and the same
+    incident grouping. Consolidated actuals have no DQ problem worth replaying, so DQ
+    kinds are dropped. One row per alert, with what the actual and the median were.
+    """
+    pts = points[points["model"].astype(str) == model]
+    rows = []
+    for (region, day), g in pts.groupby(["region_code", "target_date"], observed=True):
+        g = g.sort_values("ts_utc")
+        for a in alerts.evaluate(g):
+            if a.kind != "load":
+                continue
+            slot = g[g["ts_utc"] == a.ts_utc].iloc[0]
+            rows.append(
+                {
+                    "region_code": str(region),
+                    "target_date": pd.Timestamp(day),
+                    "ts_utc": a.ts_utc,
+                    "kind": a.kind,
+                    "severity": a.severity,
+                    "detail": a.detail,
+                    "side": a.detail.split()[0],
+                    "y": float(slot["y"]),
+                    "q05": float(slot["q05"]),
+                    "q50": float(slot["q50"]),
+                    "q95": float(slot["q95"]),
+                    "model_version": model,
+                }  # fmt: skip
+            )
+    if not rows:
+        return pd.DataFrame(columns=["incident_id", "region_code", "target_date", "ts_utc"])
+    out = assign_incidents(pd.DataFrame(rows), pd.DataFrame())
+    out["ts_paris"] = out["ts_utc"].dt.tz_convert(PARIS).dt.tz_localize(None)
+    return out.drop(columns="new_incident").sort_values("ts_utc").reset_index(drop=True)

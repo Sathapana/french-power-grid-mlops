@@ -28,7 +28,8 @@ Docker Spaces now need a paid plan, it is a static page on a free Hugging Face S
 rebuilt every hour. The Streamlit app, with the whole 2024-2026 backtest to browse, runs
 on Streamlit Community Cloud ([ADR-0012](docs/adr/0012-public-dashboard-space.md)):
 [static page](https://sathapanac-gridcast.static.hf.space),
-[interactive app](https://french-gridcast.streamlit.app).
+[interactive app](https://french-gridcast.streamlit.app), which lists the 108 incidents the live
+alert rule raises over the backtest; select one to see that day.
 Level 3, weekend 9 done: every alert incident opens a GitHub Issue. Its verdict label
 (`true_outage`, `weather_regime`, `upstream_data_glitch`, `false_alarm`) syncs to the Hub,
 where alert precision is computed. The served band now tracks its own misses online, which

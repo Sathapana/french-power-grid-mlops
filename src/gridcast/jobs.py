@@ -369,7 +369,8 @@ def site(store_uri, model_source=None, out="site/index.html", space=None, days=1
 
 def publish_backtest(store_uri, backtest_dir=None):
     """Publish the latest LightGBM backtest to the archive for the dashboard (ADR-0012)."""
-    from gridcast.dashboard import BACKTESTS, compact_backtest
+    from gridcast.dashboard import BACKTESTS, compact_backtest, day_notes
+    from gridcast.monitor import replay_backtest
     from gridcast.store import open_store, to_parquet_bytes
 
     bt = Path(backtest_dir) if backtest_dir else latest_backtest(kind="gbm")
@@ -379,10 +380,14 @@ def publish_backtest(store_uri, backtest_dir=None):
     # France rows of models in the regional file are identical in both: keep them once.
     fr_models = set(regional.loc[regional["region_code"] == "FR", "model"].astype(str))
     national = national[~national["model"].astype(str).isin(fr_models)]
+    incidents = replay_backtest(regional)  # the live alert rule over the backtest
+    if len(incidents):
+        incidents["note"] = day_notes(incidents["ts_paris"].dt.normalize())
     files = {
         f"{BACKTESTS}{run}/points.parquet": to_parquet_bytes(national),
         f"{BACKTESTS}{run}/regional.parquet": to_parquet_bytes(regional),
         f"{BACKTESTS}{run}/summary.json": (bt / "summary.json").read_bytes(),
+        f"{BACKTESTS}{run}/incidents.parquet": to_parquet_bytes(incidents),
         f"{BACKTESTS}latest.json": json.dumps({"backtest_id": run}).encode(),
     }
     open_store(store_uri).commit(files, f"publish backtest {run}")

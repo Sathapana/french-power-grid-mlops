@@ -241,3 +241,58 @@ def monthly_scores(points: pd.DataFrame, region: str) -> pd.DataFrame:
     g = p.groupby(["model", "month"], observed=True)
     out = g.agg(mae_mw=("err", "mean"), mape_pct=("ape", "mean"), coverage90=("inside", "mean"))
     return out.reset_index()
+
+
+def day_notes(days: pd.Series) -> pd.Series:
+    """'public holiday' / 'DST change' / '' for Paris dates (context for an incident)."""
+    from gridcast.holidays import public_holidays
+
+    hol = public_holidays()
+    d = pd.to_datetime(days)
+    last_sunday = (d.dt.day_of_week == 6) & (d.dt.month.isin([3, 10])) & (d.dt.day > 24)
+    out = pd.Series("", index=days.index)
+    out[last_sunday] = "DST change"
+    out[d.dt.date.map(lambda x: x in hol)] = "public holiday"
+    return out
+
+
+def load_backtest_incidents(store: Store) -> pd.DataFrame:
+    """The live alert rule replayed over the published backtest: one row per alert."""
+    import json
+
+    raw = store.read_bytes(f"{BACKTESTS}latest.json")
+    if raw is None:
+        return pd.DataFrame()
+    run = json.loads(raw)["backtest_id"]
+    df = read_parquet(store, f"{BACKTESTS}{run}/incidents.parquet")
+    return pd.DataFrame() if df is None else df
+
+
+def incident_list(alerts: pd.DataFrame) -> pd.DataFrame:
+    """One row per incident, newest first: when, where, how bad, and its worst slot."""
+    if alerts.empty:
+        return pd.DataFrame()
+    a = alerts.assign(
+        region=alerts["region_code"].map(REGION_NAMES),
+        gap_mw=alerts["y"] - alerts["q50"],
+    )
+    worst = a.loc[a.groupby("incident_id")["severity"].idxmax()].set_index("incident_id")
+    g = a.groupby("incident_id")
+    out = pd.DataFrame(
+        {
+            "start": g["ts_paris"].min(),
+            "end": g["ts_paris"].max(),
+            "regions": g["region"].agg(lambda s: ", ".join(sorted(set(s)))),
+            "n_regions": g["region_code"].nunique(),
+            "alerts": g.size(),
+            "severity": g["severity"].max(),
+            "side": g["side"].agg(lambda s: "/".join(sorted(set(s)))),
+        }
+    )
+    out["worst_region_code"] = worst["region_code"]
+    out["worst_region"] = worst["region"]
+    out["worst_gap_mw"] = worst["gap_mw"]
+    out["worst_gap_pct"] = worst["gap_mw"] / worst["q50"] * 100
+    out["day"] = out["start"].dt.normalize()
+    out["note"] = day_notes(out["day"]) if "note" not in a else g["note"].first()
+    return out.reset_index().sort_values("start", ascending=False).reset_index(drop=True)

@@ -89,3 +89,14 @@ Expectations were set after looking at each replay:
   someone labels it (Level 3).
 - **Paging channel:** a page is a workflow warning only. The plan's Level 3 step moves pages
   to GitHub Issues with labels, to measure precision.
+
+## Correction (2026-12-12): an alert exactly 2 h later joins its incident
+**The bug:** the 108 incidents above count an alert that comes exactly 2 h after an
+incident's last alert as part of that incident. `monitor.assign_incidents` used `< 2 h`
+instead, while `alerts.evaluate` re-alerts a series still outside its band exactly every
+2 h. So one lasting deviation would have opened a new incident, page and GitHub issue
+every 2 hours. On the backtest that meant 153 incidents instead of 108.
+
+**The fix:** `≤ 2 h`, with a test. No live alert had been raised yet, so no duplicate issue
+exists. The backtest's incident list (ADR-0012) is built with the corrected rule.
+

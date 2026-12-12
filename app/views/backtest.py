@@ -44,6 +44,11 @@ def monthly(store: str, region: str) -> pd.DataFrame:
     return D.monthly_scores(backtest(store)[0], region)
 
 
+@st.cache_data(ttl=24 * 3600)
+def alerts(store: str) -> pd.DataFrame:
+    return D.load_backtest_incidents(open_store(store))
+
+
 st.title("Backtest: two years and ten months, every model, every day")
 points, summary = backtest(STORE)
 if points.empty:
@@ -57,11 +62,17 @@ st.caption(
     "Actuals are RTE's consolidated data. Nothing here was seen by the model in advance."
 )
 
+first = points["target_date"].min().date()
+last = points["target_date"].max().date()
+# Widget state lives in session_state so that picking an incident can move the view.
+st.session_state.setdefault("bt_region", "FR")
+st.session_state.setdefault("bt_span", (last - timedelta(days=6), last))
+
 with st.sidebar:
     present = set(points["region_code"].unique())
     regions = [r for r in D.REGION_NAMES if r in present]
     region = st.selectbox(
-        "Region", regions, index=regions.index("FR"), format_func=lambda r: D.REGION_NAMES[r]
+        "Region", regions, key="bt_region", format_func=lambda r: D.REGION_NAMES[r]
     )
     here = points[points["region_code"] == region]
     order = {m: k for k, m in enumerate(NAMES)}
@@ -72,13 +83,7 @@ with st.sidebar:
     shown = st.multiselect(
         "Medians of", models, default=default, format_func=lambda m: NAMES.get(m, m)
     )
-    first, last = here["target_date"].min().date(), here["target_date"].max().date()
-    span = st.date_input(
-        "Days (Paris), up to 31",
-        value=(last - timedelta(days=6), last),
-        min_value=first,
-        max_value=last,
-    )
+    span = st.date_input("Days (Paris), up to 31", key="bt_span", min_value=first, max_value=last)
 
 start, end = (span[0], span[-1]) if isinstance(span, tuple) and span else (last, last)
 end = min(end, start + timedelta(days=30))
@@ -138,8 +143,95 @@ line = (
         tooltip=["ts_paris:T", "series:N", alt.Tooltip("mw:Q", format=",.0f")],
     )
 )
-st.altair_chart((area + line).properties(height=400), width="stretch")
-st.caption(f"Shaded: the 90% band of {NAMES.get(band, band)}.")
+al = alerts(STORE)
+if len(al):
+    hit = al[
+        (al["region_code"] == region)
+        & (al["ts_paris"].dt.date >= start)
+        & (al["ts_paris"].dt.date <= end)
+    ]
+    marks = (
+        alt.Chart(hit)
+        .mark_point(shape="triangle-up", size=140, filled=True, color="#e45756")
+        .encode(
+            x=x,
+            y="y:Q",
+            tooltip=[
+                "ts_paris:T",
+                "detail:N",
+                alt.Tooltip("severity:Q", format=".2f"),
+                "incident_id:N",
+            ],  # fmt: skip
+        )
+    )
+    chart = area + line + marks
+else:
+    chart, hit = area + line, al
+st.altair_chart(chart.properties(height=400), width="stretch")
+st.caption(
+    f"Shaded: the 90% band of {NAMES.get(band, band)}. Red triangles: alerts the live rule "
+    "raises on the production model (below)."
+)
+
+st.subheader("Anomalies the live alert rule would have raised")
+incidents = D.incident_list(al)
+if incidents.empty:
+    st.info("No incident list was published with this backtest.")
+else:
+    n_days = (last - first).days + 1
+    st.caption(
+        f"The hourly alert rule (ADR-0005, ADR-0011) replayed on the production model "
+        f"over every series and day: {int(incidents['alerts'].sum())} alerts in "
+        f"{len(incidents)} incidents, {len(incidents) / n_days * 30:.1f} per 30 days. "
+        "An alert is 2 consecutive slots outside the 90% band by at least one band width; "
+        "alerts within 2 h of each other, in any region, are one incident. Not all are "
+        "false alarms: some are real events, and some are data. **Select a row** to show "
+        "that day above, in the region hit hardest."
+    )
+    if st.toggle(f"Only incidents in {D.REGION_NAMES[region]}", value=False):
+        incidents = incidents[incidents["regions"].str.contains(D.REGION_NAMES[region])]
+    view = incidents.reset_index(drop=True)
+
+    def jump() -> None:
+        rows = st.session_state["bt_incidents"].selection.rows
+        if not rows:
+            return
+        r = view.iloc[rows[0]]
+        day = r["day"].date()
+        st.session_state["bt_region"] = r["worst_region_code"]
+        st.session_state["bt_span"] = (
+            max(first, day - timedelta(days=1)),
+            min(last, day + timedelta(days=1)),
+        )
+
+    st.dataframe(
+        view[
+            [
+                "start",
+                "regions",
+                "alerts",
+                "severity",
+                "side",
+                "worst_region",
+                "worst_gap_mw",
+                "worst_gap_pct",
+                "note",
+            ]
+        ],  # fmt: skip
+        key="bt_incidents",
+        on_select=jump,
+        selection_mode="single-row",
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "start": st.column_config.DatetimeColumn("start (Paris)", format="YYYY-MM-DD HH:mm"),
+            "severity": st.column_config.NumberColumn("max severity", format="%.2f"),
+            "side": st.column_config.TextColumn("vs band"),
+            "worst_region": st.column_config.TextColumn("hit hardest"),
+            "worst_gap_mw": st.column_config.NumberColumn("actual - median (MW)", format="%+.0f"),
+            "worst_gap_pct": st.column_config.NumberColumn("(% of median)", format="%+.0f%%"),
+        },
+    )
 
 
 def scores(p: pd.DataFrame) -> pd.DataFrame:

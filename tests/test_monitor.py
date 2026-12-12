@@ -121,3 +121,16 @@ def test_incidents_continue_across_runs():
     out = monitor.assign_incidents(new, known)
     assert out["incident_id"].tolist() == ["load-20261212T1000Z", "load-20261212T1400Z"]
     assert out["new_incident"].tolist() == [False, True]
+
+
+def test_a_lasting_deviation_is_one_incident_not_one_every_cooldown():
+    from gridcast.monitor import COOLDOWN, assign_incidents
+
+    t0 = pd.Timestamp("2026-12-11 10:00", tz="UTC")
+    new = pd.DataFrame(
+        {"kind": "load", "region_code": "53", "ts_utc": [t0 + k * COOLDOWN for k in range(4)]}
+    )
+    out = assign_incidents(new, pd.DataFrame())
+    assert len(set(out["incident_id"])) == 1 and out["new_incident"].sum() == 1
+    later = new.assign(ts_utc=t0 + 3 * COOLDOWN + pd.Timedelta(minutes=30) + COOLDOWN)
+    assert assign_incidents(later, out)["new_incident"].sum() == 1  # a gap > 2 h: new one
