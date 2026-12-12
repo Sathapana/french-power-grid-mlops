@@ -1,19 +1,16 @@
 name: space
 
-# ADR-0012: the public dashboard is a Hugging Face Docker Space built from main. Each push
-# that changes what the Space runs re-stages it (space/Dockerfile, space/README.md,
-# pyproject.toml, uv.lock, src/gridcast, app) as one Hub commit; the Space rebuilds itself.
+# ADR-0012 (amended 2026-12-12): the public dashboard is a free static Hugging Face Space
+# holding one page, index.html, built by `gridcast site` from the archive. collect.yml
+# rebuilds it every hour; this workflow rebuilds it at once when the page's code changes.
 # Nothing is deployed until the repository variable GRIDCAST_SPACE (owner/name) is set.
 on:
   push:
     branches: [main]
     paths:
-      - "app/**"
-      - "src/gridcast/**"
-      - "space/**"
-      - "pyproject.toml"
-      - "uv.lock"
-      - "scripts/deploy_space.py"
+      - "src/gridcast/site.py"
+      - "src/gridcast/dashboard.py"
+      - "space/README.md"
   workflow_dispatch:
 
 permissions:
@@ -33,9 +30,11 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked --no-default-groups
-      - name: push the Space
+      - name: build and push the page
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GRIDCAST_STORE: ${{ vars.GRIDCAST_STORE }}
+          GRIDCAST_MODEL_REPO: ${{ vars.GRIDCAST_MODEL_REPO }}
           GRIDCAST_SPACE: ${{ vars.GRIDCAST_SPACE }}
         run: |
           set -o pipefail
@@ -44,4 +43,5 @@ jobs:
             exit 0
           fi
           test -n "$HF_TOKEN" || { echo "::error::HF_TOKEN secret is not set"; exit 1; }
-          uv run python scripts/deploy_space.py "$GRIDCAST_SPACE" | tee -a "$GITHUB_STEP_SUMMARY"
+          uv run gridcast site --store "$GRIDCAST_STORE" --model "hf:$GRIDCAST_MODEL_REPO" \
+            --space "$GRIDCAST_SPACE" | tee -a "$GITHUB_STEP_SUMMARY"

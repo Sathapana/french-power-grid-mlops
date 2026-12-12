@@ -146,3 +146,41 @@ def test_alerts_carry_their_issue_and_verdict(store):
     finally:
         for k in ("GRIDCAST_STORE", "GRIDCAST_DASHBOARD_NOW", "GRIDCAST_MODEL_CARD"):
             os.environ.pop(k, None)
+
+
+def test_static_page_embeds_days_and_tables(store, tmp_path):
+    import json
+    import re
+
+    from gridcast import jobs
+
+    t = pd.Timestamp("2026-12-11 10:00", tz="UTC")
+    al = pd.DataFrame(
+        [{"alert_id": "a1", "incident_id": "load-x", "region_code": "53", "kind": "load",
+          "ts_utc": t, "ts_paris": t.tz_convert("Europe/Paris").tz_localize(None),
+          "severity": 1.4, "detail": "above band </script><b>", "model_version": "prod",
+          "target_date": pd.Timestamp(DAY)}]
+    )  # fmt: skip
+    store.commit({"alerts/date=2026-12-11/x.parquet": to_parquet_bytes(al)}, "alert")
+    out = jobs.site(f"local:{store.root}", None, str(tmp_path / "index.html"), now=str(NOW))
+    assert out["production"] == "prod" and "pushed" not in out
+    page = (tmp_path / "index.html").read_text(encoding="utf-8")
+    raw = re.search(r'<script id="data" type="application/json">(.*?)</script>', page, re.S)
+    data = json.loads(raw.group(1))
+    fr = data["days"]["FR"]["2026-12-11"]
+    assert data["default"] == "2026-12-11" and data["production"] == "prod"
+    assert len(fr["t"]) == 48 and fr["_band"] == "prod"
+    assert fr["forecast (median)"][0] == 1000 and fr["actual"][0] == 1000
+    assert fr["base"][0] == 1300 and fr["RTE day-ahead"][0] == 1010
+    assert set(data["days"]) == {"FR", "53"}  # regions with no forecast are left out
+    assert "above band &lt;/script&gt;&lt;b&gt;" in page  # alert text is escaped
+    assert page.count("</script>") == 3  # plotly, data and the page script; nothing injected
+    assert "RTE prevision_j1" in page
+
+
+def test_static_page_falls_back_to_the_issuing_model(store):
+    from gridcast import site
+
+    w = D.load_window(store, days=3, now=NOW)
+    days = site.days_payload(w, "a-version-that-never-issued")
+    assert days["FR"]["2026-12-11"]["_band"] == "prod"

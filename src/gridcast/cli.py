@@ -142,6 +142,23 @@ def promote(
 
 
 @app.command()
+def site(
+    store: StoreOpt = "local:data/archive",
+    model: Annotated[
+        str | None,
+        typer.Option(envvar="GRIDCAST_MODEL_CARD", help="Card for the production version."),
+    ] = None,
+    out: Annotated[Path, typer.Option(help="Where to write the page.")] = Path("site/index.html"),
+    space: Annotated[
+        str | None, typer.Option(envvar="GRIDCAST_SPACE", help="Static Space to push it to.")
+    ] = None,
+    now: Annotated[str | None, typer.Option(help="Build as of this UTC time (ISO).")] = None,
+) -> None:
+    """Build the static dashboard page; push it to the Space if one is given (ADR-0012)."""
+    _echo(jobs.site(store, model, str(out), space, now=now))
+
+
+@app.command()
 def reconcile(
     store: StoreOpt = "local:data/archive",
     month: Annotated[

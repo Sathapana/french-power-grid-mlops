@@ -83,3 +83,18 @@ jobs:
             echo "::warning::opening alert issues failed (see log); the next hourly run retries"
             exit 1
           }
+      # ADR-0012 (amended): the public dashboard is one static page, rebuilt from the archive
+      # every hour and pushed to the free static Space GRIDCAST_SPACE. A failure only leaves
+      # the page an hour older.
+      - name: rebuild the dashboard page
+        if: ${{ !cancelled() && vars.GRIDCAST_SPACE != '' }}
+        continue-on-error: true
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GRIDCAST_STORE: ${{ vars.GRIDCAST_STORE }}
+          GRIDCAST_MODEL_REPO: ${{ vars.GRIDCAST_MODEL_REPO }}
+          GRIDCAST_SPACE: ${{ vars.GRIDCAST_SPACE }}
+        run: |
+          set -o pipefail
+          uv run gridcast site --store "$GRIDCAST_STORE" --model "hf:$GRIDCAST_MODEL_REPO" \
+            --space "$GRIDCAST_SPACE" | tee -a "$GITHUB_STEP_SUMMARY"

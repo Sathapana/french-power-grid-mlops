@@ -1,6 +1,7 @@
 # ADR-0012: Public dashboard on a Hugging Face Docker Space
 
 **Status:** accepted (2026-12-12). Level 2, weekend 8. Amends ADR-0006 (Space contents).
+**Amended 2026-12-12:** a static Space, not a Docker Space; see the amendment at the end.
 
 ## Context
 ADR-0006 puts the public demo on a free Hugging Face Space. Since weekend 7, the archive on
@@ -71,3 +72,30 @@ for 10 minutes. The `days` slider goes up to 30.
 - **Rate limits:** anonymous Hub reads share the Space's IP limits. A 10-minute cache per
   window keeps one visitor at one read per table per 10 minutes. A token secret on the Space
   would raise the limit if it ever becomes a problem.
+
+## Amendment (2026-12-12): a static page on a free static Space
+**What happened:** the first deploy failed. Hugging Face answered `402 Payment Required`:
+hosting a Docker or Gradio Space on the free CPU now needs a PRO subscription, and only
+static Spaces remain free. ADR-0006 rules out paid hosting, so the dashboard changed form.
+
+**What the public dashboard is now:**
+- One `index.html`, built by `gridcast site` (`gridcast/site.py`) from the same data layer
+  (`gridcast/dashboard.py`).
+- Pushed to the static Space `GRIDCAST_SPACE` by `collect.yml` every hour, and by
+  `space.yml` when the page's code changes.
+- The 14-day window is embedded as JSON (MW rounded to integers), about 35 KB today and a
+  few hundred KB once the window is full. Plotly.js, loaded from its CDN, draws it in the
+  browser.
+- The region and day pickers only redraw. The score, alert and precision tables are plain
+  HTML, and alert text is escaped.
+- A day production did not issue (before its promotion) shows the band of the model that
+  did, and says so.
+
+**What it loses against Streamlit:**
+- **Freshness:** the page is up to an hour old, where the app read the archive every
+  10 minutes. Forecasts change once a day and actuals every hour, so nothing is lost.
+- **History:** the window is fixed at 14 days instead of a slider.
+- **Alert filter:** there is no "only this region" filter.
+
+**What stays local:** the Streamlit app, `uv run --extra dashboard streamlit run
+app/streamlit_app.py`. Its Dockerfile, its deploy script and CI's image build are removed.

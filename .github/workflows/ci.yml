@@ -68,13 +68,3 @@ jobs:
           curl -fsS "localhost:8000/predict?date=2026-12-10&region=FR" | head -c 400; echo
           curl -fsS localhost:8000/metrics | grep -q http_requests_total
           docker rm -f api
-      - name: build dashboard (Space) image
-        run: docker build -f space/Dockerfile -t gridcast-dashboard:ci .
-      - name: smoke test the dashboard
-        run: |
-          docker run -d --name dash -p 7860:7860 -e GRIDCAST_STORE=local:/data/archive \
-            -e GRIDCAST_MODEL_CARD=/data/model.json \
-            -v "$PWD/tests/fixtures/api:/data:ro" gridcast-dashboard:ci
-          for i in $(seq 1 40); do curl -fsS localhost:7860/_stcore/health && break; sleep 2; done
-          curl -fsS localhost:7860/_stcore/health
-          docker rm -f dash

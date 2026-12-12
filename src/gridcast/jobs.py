@@ -340,6 +340,33 @@ def drift(store_uri, model_source, now=None, open_issue=False):
     return report
 
 
+def site(store_uri, model_source=None, out="site/index.html", space=None, days=14, now=None):
+    """Build the static dashboard page; with ``space``, push it to that static Space."""
+    from gridcast import dashboard
+    from gridcast import site as page
+    from gridcast.store import open_store
+
+    production = None
+    if model_source:
+        try:
+            from gridcast.hub import card_version
+
+            production = card_version(model_source)
+        except Exception:  # noqa: BLE001 - the page still builds without the card
+            production = None
+    win = dashboard.load_window(open_store(store_uri), days=days, now=_utc(now))
+    production = dashboard.production_version(win.forecasts, production)
+    text = page.render(win, production)
+    path = Path(out)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    result = {"path": str(path), "bytes": len(text.encode()), "production": production,
+              "forecasts": len(win.forecasts), "alerts": len(win.alerts)}  # fmt: skip
+    if space:
+        result["pushed"] = page.publish(space, path)
+    return result
+
+
 def reconcile(store_uri, months=None):
     """Monthly: tr vs consolidated for every month newly consolidated (ADR-0016)."""
     import httpx
