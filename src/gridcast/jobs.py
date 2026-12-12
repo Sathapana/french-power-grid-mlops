@@ -367,6 +367,28 @@ def site(store_uri, model_source=None, out="site/index.html", space=None, days=1
     return result
 
 
+def publish_backtest(store_uri, backtest_dir=None):
+    """Publish the latest LightGBM backtest to the archive for the dashboard (ADR-0012)."""
+    from gridcast.dashboard import BACKTESTS, compact_backtest
+    from gridcast.store import open_store, to_parquet_bytes
+
+    bt = Path(backtest_dir) if backtest_dir else latest_backtest(kind="gbm")
+    run = bt.name
+    national = compact_backtest(pd.read_parquet(bt / "points.parquet"), region="FR")
+    regional = compact_backtest(pd.read_parquet(bt / "points_regional.parquet"))
+    # France rows of models in the regional file are identical in both: keep them once.
+    fr_models = set(regional.loc[regional["region_code"] == "FR", "model"].astype(str))
+    national = national[~national["model"].astype(str).isin(fr_models)]
+    files = {
+        f"{BACKTESTS}{run}/points.parquet": to_parquet_bytes(national),
+        f"{BACKTESTS}{run}/regional.parquet": to_parquet_bytes(regional),
+        f"{BACKTESTS}{run}/summary.json": (bt / "summary.json").read_bytes(),
+        f"{BACKTESTS}latest.json": json.dumps({"backtest_id": run}).encode(),
+    }
+    open_store(store_uri).commit(files, f"publish backtest {run}")
+    return {"backtest_id": run, "bytes": {k: len(v) for k, v in files.items()}}
+
+
 def reconcile(store_uri, months=None):
     """Monthly: tr vs consolidated for every month newly consolidated (ADR-0016)."""
     import httpx

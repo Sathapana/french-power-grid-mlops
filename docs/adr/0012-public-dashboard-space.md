@@ -97,5 +97,43 @@ static Spaces remain free. ADR-0006 rules out paid hosting, so the dashboard cha
 - **History:** the window is fixed at 14 days instead of a slider.
 - **Alert filter:** there is no "only this region" filter.
 
-**What stays local:** the Streamlit app, `uv run --extra dashboard streamlit run
-app/streamlit_app.py`. Its Dockerfile, its deploy script and CI's image build are removed.
+**What happens to Streamlit:** its Dockerfile, its deploy script and CI's image build are
+removed. The app itself moves to Streamlit Community Cloud (next amendment).
+
+## Amendment (2026-12-12): the Streamlit app on Streamlit Community Cloud, with the backtest
+**Why:** the static page covers 14 days. Looking back, at the live track and at the
+backtest that chose the production model, needs a server. Streamlit Community Cloud
+deploys a Streamlit app from a public GitHub repository for free. It needs no card, which
+keeps ADR-0006.
+
+**What the app is now:**
+- `app/streamlit_app.py` routes (`st.navigation`) to two pages:
+  - **Live track:** the former app.
+  - **Backtest 2024-2026:** any region, any span of up to 31 days, every model's median,
+    one model's band, and the scores for those days and for the whole backtest. It also
+    shows MAE and coverage month by month, against the 87-93% target.
+- The backtest comes from `backtests/<run>/` in the archive. `gridcast publish-backtest`
+  writes it from the latest LightGBM run:
+  - float32 MW and only the columns the page uses;
+  - France rows of the models that are in the regional file, kept once (they are identical);
+  - 2.8 MB national, 32 MB regional, and `latest.json` naming the run.
+- The page holds it with `st.cache_resource`: 2.2 million rows, about 160 MB in memory,
+  shared by every session. `st.cache_data` would have pickled and copied it on every rerun,
+  about 40 s each. The first load takes about 5 s, and later reruns under a second.
+
+**How the Cloud installs it:**
+- Cloud reads `app/requirements.txt`, because it looks in the entrypoint's directory before
+  the root's `uv.lock`. That file pins the 7 packages the dashboard needs to uv.lock's
+  versions, so no dbt, Prefect or LightGBM.
+- The app puts `src/` on the path when `gridcast` is not installed.
+- Python 3.12 is the Cloud's default.
+- The archive is public, so no secret is needed.
+- Tested in a fresh environment with only those packages.
+
+**Limits (Community Cloud's own):**
+- **Sleep:** an app with no traffic for 12 hours goes to sleep, and the first visitor
+  wakes it.
+- **Resources:** about 2.7 GB of memory at most.
+
+The hourly static page stays the always-on public face and links to the app.
+

@@ -1,0 +1,10 @@
+# Streamlit Community Cloud installs this file (the entrypoint's directory comes before the
+# repository's uv.lock). The app imports gridcast from ../src; these are the packages that
+# the dashboard's modules need, pinned to the versions in uv.lock.
+streamlit==1.68.0
+pandas==3.1.2
+pyarrow==26.0.1
+numpy==2.4.6
+huggingface-hub==2.6.0
+httpx==0.29.0
+altair==6.4.0

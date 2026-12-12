@@ -159,6 +159,17 @@ def site(
 
 
 @app.command()
+def publish_backtest(
+    store: StoreOpt = "local:data/archive",
+    backtest_dir: Annotated[
+        Path | None, typer.Option(help="Backtest run; default: the latest LightGBM one.")
+    ] = None,
+) -> None:
+    """Publish a backtest's points and summary to the archive for the dashboard."""
+    _echo(jobs.publish_backtest(store, backtest_dir))
+
+
+@app.command()
 def reconcile(
     store: StoreOpt = "local:data/archive",
     month: Annotated[

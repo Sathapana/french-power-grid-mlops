@@ -179,3 +179,55 @@ def live_scores(win: Window) -> pd.DataFrame:
     cols = ["model_version", "region_code", "region", "days", "slots", "mae_mw", "mape_pct",
             "coverage90"]  # fmt: skip
     return pd.DataFrame(rows, columns=cols)
+
+
+# --- backtest history (ADR-0012, amended): the latest backtest, published to the archive ---
+BACKTESTS = "backtests/"
+BT_COLUMNS = ["model", "region_code", "ts_utc", "target_date", "y", "q05", "q50", "q95"]
+
+
+def compact_backtest(points: pd.DataFrame, region: str | None = None) -> pd.DataFrame:
+    """Backtest points as the dashboard reads them: float32 MW, no derived columns."""
+    df = points if region is None else points.assign(region_code=region)
+    df = df[BT_COLUMNS].copy()
+    for c in ("y", "q05", "q50", "q95"):
+        df[c] = df[c].astype("float32")
+    df["model"] = df["model"].astype("category")
+    df["region_code"] = df["region_code"].astype("category")
+    return df.sort_values(["model", "region_code", "ts_utc"]).reset_index(drop=True)
+
+
+def load_backtest(store: Store) -> tuple[pd.DataFrame, dict]:
+    """The published backtest's points (national and regional) and its summary."""
+    import json
+
+    raw = store.read_bytes(f"{BACKTESTS}latest.json")
+    if raw is None:
+        return pd.DataFrame(columns=BT_COLUMNS), {}
+    run = json.loads(raw)["backtest_id"]
+    frames = [read_parquet(store, f"{BACKTESTS}{run}/{f}.parquet") for f in ("points", "regional")]
+    points = pd.concat([f for f in frames if f is not None], ignore_index=True)
+    summary = json.loads(store.read_bytes(f"{BACKTESTS}{run}/summary.json") or b"{}")
+    points["region_code"] = points["region_code"].astype(str)
+    points["model"] = points["model"].astype(str)
+    points["ts_paris"] = points["ts_utc"].dt.tz_convert(PARIS).dt.tz_localize(None)
+    return points, summary
+
+
+def monthly_scores(points: pd.DataFrame, region: str) -> pd.DataFrame:
+    """Per model and Paris month: MAE, MAPE and 90% coverage over slots with an actual."""
+    p = points[(points["region_code"] == region)].dropna(subset=["y", "q50"])
+    if p.empty:
+        return pd.DataFrame(columns=["model", "month", "mae_mw", "mape_pct", "coverage90"])
+    err = (p["y"] - p["q50"]).abs()
+    p = p.assign(
+        month=p["target_date"].dt.to_period("M").dt.to_timestamp(),
+        err=err,
+        ape=err / p["y"] * 100,
+        inside=((p["y"] >= p["q05"]) & (p["y"] <= p["q95"]))
+        .astype(float)
+        .where(p["q05"].notna() & p["q95"].notna()),  # RTE and point models: no band
+    )
+    g = p.groupby(["model", "month"], observed=True)
+    out = g.agg(mae_mw=("err", "mean"), mape_pct=("ape", "mean"), coverage90=("inside", "mean"))
+    return out.reset_index()

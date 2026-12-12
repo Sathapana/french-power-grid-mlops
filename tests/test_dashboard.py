@@ -184,3 +184,49 @@ def test_static_page_falls_back_to_the_issuing_model(store):
     w = D.load_window(store, days=3, now=NOW)
     days = site.days_payload(w, "a-version-that-never-issued")
     assert days["FR"]["2026-12-11"]["_band"] == "prod"
+
+
+def test_backtest_publish_load_and_page(tmp_path, monkeypatch):
+    from gridcast import jobs
+
+    bt = tmp_path / "bt" / "20260101T000000Z"
+    bt.mkdir(parents=True)
+    ts = pd.date_range("2025-12-31 23:00", periods=48 * 62, freq="30min", tz="UTC")
+    td = ts.tz_convert("Europe/Paris").normalize().tz_localize(None)
+    base = pd.DataFrame({"ts_utc": ts, "target_date": td, "y": 1000.0})
+
+    def model(name, q50, band=True, region=None):
+        df = base.assign(model=name, q50=q50, q05=q50 - 50 if band else np.nan,
+                         q95=q50 + 50 if band else np.nan)  # fmt: skip
+        return df if region is None else df.assign(region_code=region)
+
+    pd.concat([model("rte_d1", 1010.0, band=False), model("lgbm_wls_cqr", 1020.0)]).to_parquet(
+        bt / "points.parquet"
+    )
+    pd.concat([model("lgbm_wls_cqr", 1020.0, region="FR"),
+               model("lgbm_wls_cqr", 990.0, region="53")]).to_parquet(
+        bt / "points_regional.parquet"
+    )  # fmt: skip
+    (bt / "summary.json").write_text('{"backtest_id": "20260101T000000Z", "config": {}}')
+    store = LocalStore(tmp_path / "archive")
+    jobs.publish_backtest(f"local:{store.root}", bt)
+
+    points, summary = D.load_backtest(store)
+    assert summary["backtest_id"] == "20260101T000000Z"
+    assert not points.duplicated(["model", "region_code", "ts_utc"]).any()  # FR kept once
+    fr = points[points["region_code"] == "FR"]
+    assert set(fr["model"]) == {"rte_d1", "lgbm_wls_cqr"} and len(fr) == 2 * len(ts)
+    m = D.monthly_scores(points, "FR").set_index(["model", "month"])
+    jan = pd.Timestamp("2026-01-01")
+    assert m.loc[("lgbm_wls_cqr", jan), "mae_mw"] == pytest.approx(20)
+    assert m.loc[("lgbm_wls_cqr", jan), "coverage90"] == 1
+    assert np.isnan(m.loc[("rte_d1", jan), "coverage90"])  # no band, no coverage
+
+    testing = pytest.importorskip("streamlit.testing.v1")
+    monkeypatch.setenv("GRIDCAST_STORE", f"local:{store.root}")
+    page = Path(__file__).resolve().parents[1] / "app" / "views" / "backtest.py"
+    at = testing.AppTest.from_file(str(page), default_timeout=60).run()
+    assert not at.exception, at.exception
+    assert at.subheader[0].value.startswith("France")
+    at.sidebar.selectbox[0].set_value("53").run()
+    assert not at.exception and at.subheader[0].value.startswith("Bretagne")
