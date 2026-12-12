@@ -142,6 +142,18 @@ incident grouping, and writes `incidents.parquet` (223 alerts, 108 incidents).
 - The Backtest page lists the incidents and marks the alerts on the chart.
 - Selecting an incident moves the chart to its day and to the region it hit hardest.
 
+**Nuclear supply incidents:** `gridcast publish-supply-replay` replays the nuclear supply
+detector (ADR-0014) over the warehouse's national data, 1 January 2022 to the latest day,
+with a year of history before each scored day. It writes `backtests/supply/`:
+- `alerts.parquet`: 18 days in 12 incidents;
+- `scores.parquet`: the actual and expected output, the 6 h residual and z per slot, about
+  2 MB;
+- `meta.json`.
+
+It needs the warehouse, like the backtests. The Backtest page lists the incidents with
+their likely cause from ADR-0014. Selecting one draws actual vs expected nuclear output
+and z against the −4.5 threshold, 3 days on either side.
+
 The hourly static page stays the always-on public face and links to the app, deployed at
 https://french-gridcast.streamlit.app. Both front ends pick a day's band the same way
 (`dashboard.band_version`): production's, or that of the model that issued on a day

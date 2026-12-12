@@ -49,6 +49,11 @@ def alerts(store: str) -> pd.DataFrame:
     return D.load_backtest_incidents(open_store(store))
 
 
+@st.cache_resource(ttl=24 * 3600)
+def supply_replay(store: str) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
+    return D.load_supply_replay(open_store(store))
+
+
 st.title("Backtest: two years and ten months, every model, every day")
 points, summary = backtest(STORE)
 if points.empty:
@@ -293,3 +298,126 @@ if len(cov):
     )
     st.altair_chart((chart + rule).properties(height=240), width="stretch")
     st.caption("Dashed: the 87-93% target for a 90% band (ADR-0010).")
+
+st.divider()
+st.subheader("Nuclear supply: unexplained drops in nuclear output")
+sup_alerts, sup_scores, sup_meta = supply_replay(STORE)
+sup = D.supply_incident_list(sup_alerts)
+if sup.empty or sup_scores.empty:
+    st.info("No nuclear supply replay has been published (`gridcast publish-supply-replay`).")
+    st.stop()
+st.caption(
+    f"The hourly supply detector (ADR-0014, `{sup_meta.get('version')}`) replayed on "
+    f"weekdays from {sup_meta.get('first')} to {sup_meta.get('last')}: "
+    f"{sup_meta.get('alerts')} days flagged in {len(sup)} incidents. Each day, nuclear "
+    "output is modelled from the reactors online (the week's peak) and residual demand "
+    "(consumption - wind - solar), refitted on the previous 28 days. A day is flagged when "
+    f"the 6-hour mean shortfall reaches {sup_meta.get('k')} robust standard deviations "
+    "(z <= -4.5); flagged days less than 36 h apart are one incident. Weekends, holidays and "
+    "24 Dec - 2 Jan are not scored. Causes are likely, not labelled. **Select a row** to "
+    "see it below."
+)
+st.session_state.setdefault("bt_supply_pick", sup.loc[0, "incident_id"])
+
+
+def pick_supply() -> None:
+    rows = st.session_state["bt_supply"].selection.rows
+    if rows:
+        st.session_state["bt_supply_pick"] = sup.loc[rows[0], "incident_id"]
+
+
+st.dataframe(
+    sup[
+        [
+            "first_day",
+            "last_day",
+            "days_flagged",
+            "z",
+            "shortfall_mw",
+            "actual_mw",
+            "expected_mw",
+            "cause",
+            "note",
+        ]
+    ],  # fmt: skip
+    key="bt_supply",
+    on_select=pick_supply,
+    selection_mode="single-row",
+    hide_index=True,
+    width="stretch",
+    column_config={
+        "first_day": st.column_config.DateColumn("first day"),
+        "last_day": st.column_config.DateColumn("last day"),
+        "days_flagged": st.column_config.NumberColumn("days"),
+        "z": st.column_config.NumberColumn("lowest z", format="%.1f"),
+        "shortfall_mw": st.column_config.NumberColumn("6 h shortfall (MW)", format="%.0f"),
+        "actual_mw": st.column_config.NumberColumn("nuclear (MW)", format="%.0f"),
+        "expected_mw": st.column_config.NumberColumn("expected (MW)", format="%.0f"),
+    },
+)
+
+inc = sup[sup["incident_id"] == st.session_state["bt_supply_pick"]].iloc[0]
+lo = inc["first_day"] - pd.Timedelta(days=3)
+hi = inc["last_day"] + pd.Timedelta(days=4)
+win = sup_scores[(sup_scores["ts_paris"] >= lo) & (sup_scores["ts_paris"] < hi)]
+st.markdown(
+    f"**{inc['first_day']:%d %b %Y}"
+    + (f" - {inc['last_day']:%d %b %Y}" if inc["last_day"] != inc["first_day"] else "")
+    + f"**: {inc['cause']}"
+)
+# One time axis for both charts, over the whole window.
+xs = alt.X(
+    "ts_paris:T", title="Paris time", scale=alt.Scale(domain=[lo.isoformat(), hi.isoformat()])
+)
+mw = win.melt(id_vars=["ts_paris"], value_vars=["nuclear_mw", "expected_mw"], var_name="series",
+              value_name="mw").dropna()  # fmt: skip
+mw["series"] = mw["series"].map({"nuclear_mw": "nuclear output", "expected_mw": "expected"})
+out_chart = (
+    alt.Chart(mw)
+    .mark_line()
+    .encode(
+        x=xs,
+        y=alt.Y("mw:Q", title="MW", scale=alt.Scale(zero=False)),
+        color=alt.Color(
+            "series:N",
+            title=None,
+            legend=alt.Legend(orient="bottom"),
+            scale=alt.Scale(domain=["nuclear output", "expected"], range=["#8c8c8c", "#4c78a8"]),
+        ),
+        strokeDash=alt.condition(
+            alt.datum.series == "expected", alt.value([4, 3]), alt.value([1, 0])
+        ),
+        tooltip=["ts_paris:T", "series:N", alt.Tooltip("mw:Q", format=",.0f")],
+    )
+)
+flagged = sup_alerts[sup_alerts["incident_id"] == inc["incident_id"]].assign(
+    mw=lambda d: d["actual_mw"]
+)
+marks = (
+    alt.Chart(flagged)
+    .mark_point(shape="triangle-down", size=160, filled=True, color="#e45756")
+    .encode(x=xs, y="mw:Q", tooltip=["ts_paris:T", alt.Tooltip("z:Q", format=".2f")])
+)
+st.altair_chart((out_chart + marks).properties(height=320), width="stretch")
+# A new segment after every unscored stretch, so the line does not bridge weekends.
+zs = win.assign(seg=win["z"].isna().cumsum()).dropna(subset=["z"])
+z_chart = (
+    alt.Chart(zs)
+    .mark_line(color="#4c78a8")
+    .encode(
+        x=xs,
+        y=alt.Y("z:Q", title="z (6 h mean)"),
+        detail="seg:N",
+        tooltip=["ts_paris:T", alt.Tooltip("z:Q", format=".2f")],
+    )
+)
+threshold = (
+    alt.Chart(pd.DataFrame({"z": [-float(sup_meta.get("k", 4.5))]}))
+    .mark_rule(color="#e45756", strokeDash=[4, 3])
+    .encode(y="z:Q")
+)
+st.altair_chart((z_chart + threshold).properties(height=180), width="stretch")
+st.caption(
+    "Red triangles: the first flagged slot of each flagged day. Dashed red line: the alert "
+    "threshold. Gaps in z are weekends and holidays, which are not scored."
+)

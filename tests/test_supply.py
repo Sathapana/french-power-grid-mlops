@@ -77,3 +77,41 @@ def test_a_lasting_outage_is_one_incident():
     new = pd.DataFrame({"kind": ["supply_nuclear"] * 3, "ts_utc": times})
     out = monitor.assign_incidents(new, pd.DataFrame(columns=["kind", "ts_utc", "incident_id"]))
     assert len(set(out["incident_id"])) == 1 and out["new_incident"].sum() == 1
+
+
+def test_replay_over_history_finds_the_outages_as_one_incident(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from gridcast import dashboard
+    from gridcast.store import LocalStore, to_parquet_bytes
+
+    grid = pd.read_parquet(supply_golden.FIXTURES / "outages_2022_03_14.parquet")
+    alerts, scores = monitor.replay_supply(grid, date(2022, 3, 7))
+    days = set(alerts["target_date"].dt.date)
+    assert date(2022, 3, 14) in days  # the first flagged day of the 2022 outages
+    assert len(set(alerts["incident_id"])) == 1  # consecutive flagged days: one incident
+    assert scores["ts_utc"].min().tz_convert("Europe/Paris").date() == date(2022, 3, 7)
+    assert scores["z"].dtype == "float32"
+
+    alerts["note"] = ""
+    inc = dashboard.supply_incident_list(alerts)
+    assert len(inc) == 1 and inc.loc[0, "z"] < -supply.K
+    assert inc.loc[0, "cause"].startswith("reactors shut")
+
+    store = LocalStore(tmp_path)
+    store.commit(
+        {"backtests/supply/alerts.parquet": to_parquet_bytes(alerts),
+         "backtests/supply/scores.parquet": to_parquet_bytes(scores),
+         "backtests/supply/meta.json": b'{"version": "v", "k": 4.5, "first": "2022-03-07",'
+                                       b' "last": "2022-03-14", "alerts": 1, "incidents": 1}'},
+        "supply replay",
+    )  # fmt: skip
+    a, s, meta = dashboard.load_supply_replay(store)
+    assert len(a) == len(alerts) and "ts_paris" in s and meta["k"] == 4.5
+
+    testing = pytest.importorskip("streamlit.testing.v1")
+    monkeypatch.setenv("GRIDCAST_STORE", f"local:{tmp_path}")
+    page = Path(__file__).resolve().parents[1] / "app" / "views" / "backtest.py"
+    at = testing.AppTest.from_file(str(page), default_timeout=60).run()
+    # No load backtest in this archive: the page says so and stops before the supply part.
+    assert not at.exception and at.info

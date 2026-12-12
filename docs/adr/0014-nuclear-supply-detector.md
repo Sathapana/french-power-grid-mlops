@@ -86,3 +86,20 @@ history each):
 - **Supply alerts are national only.** Regional nuclear output exists, but regions host few
   plants, and one reactor trip there is a 0.9–1.5 GW step: a per-plant problem, outside
   this model.
+
+## Correction (2026-12-12): 18 days and 12 incidents, not 19 and 13
+**The replay:** the dashboard's replay (`gridcast publish-supply-replay`, ADR-0012) runs the
+shipped detector on a year of history before each day scored. From 1 January 2022 to
+9 December 2026 it flags **18 days in 12 incidents**. 3 January 2022, listed above, is not
+among them.
+
+**Why the difference:** that flag came from a short history. The 56-day scale skips the
+days that are not scored (24 Dec - 2 Jan, holidays), so with only `NEEDED_DAYS` (130) of
+history the scale for early January is half-filled. 3 January 2022 then scores −4.2; from
+7 months of history or more it scores −4.0. The other 18 days are the same either way.
+
+**Consequence for the live job:** the tr log holds about 100 days. In early January, its
+scale rests on fewer weekdays than the replay's, so live scores there are noisier. Seed
+the live job from consolidated history, or widen its window, before the first January in
+production (open).
+

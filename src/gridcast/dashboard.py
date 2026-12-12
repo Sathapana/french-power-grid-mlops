@@ -296,3 +296,53 @@ def incident_list(alerts: pd.DataFrame) -> pd.DataFrame:
     out["day"] = out["start"].dt.normalize()
     out["note"] = day_notes(out["day"]) if "note" not in a else g["note"].first()
     return out.reset_index().sort_values("start", ascending=False).reset_index(drop=True)
+
+
+# Likely causes of the replayed nuclear supply incidents, from ADR-0014 (not labels yet).
+SUPPLY_CAUSES = {
+    "2022-03-14": "reactors shut in quick succession (2022 stress-corrosion checks)",
+    "2022-07-18": "summer heat or river-temperature limits",
+    "2023-01-17": "first national strike day on the 19th (z -6.5) and the 2 days before",
+    "2026-06-23": "summer heat or river-temperature limits",
+}
+
+
+def load_supply_replay(store: Store) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
+    """The nuclear supply detector replayed over history: (alerts, scores, meta)."""
+    import json
+
+    raw = store.read_bytes(f"{BACKTESTS}supply/meta.json")
+    if raw is None:
+        return pd.DataFrame(), pd.DataFrame(), {}
+    al = read_parquet(store, f"{BACKTESTS}supply/alerts.parquet")
+    sc = read_parquet(store, f"{BACKTESTS}supply/scores.parquet")
+    if sc is not None and len(sc):
+        sc["ts_paris"] = sc["ts_utc"].dt.tz_convert(PARIS).dt.tz_localize(None)
+    return (
+        (pd.DataFrame() if al is None else al),
+        (pd.DataFrame() if sc is None else sc),
+        (json.loads(raw)),
+    )
+
+
+def supply_incident_list(alerts: pd.DataFrame) -> pd.DataFrame:
+    """One row per supply incident, newest first: its days, lowest z and deepest shortfall."""
+    if alerts.empty:
+        return pd.DataFrame()
+    g = alerts.groupby("incident_id")
+    out = pd.DataFrame(
+        {
+            "first_day": g["target_date"].min(),
+            "last_day": g["target_date"].max(),
+            "days_flagged": g.size(),
+            "z": g["z"].min(),
+            "shortfall_mw": g["residual_mw"].min(),
+            "actual_mw": g["actual_mw"].first(),
+            "expected_mw": g["expected_mw"].first(),
+            "note": g["note"].first() if "note" in alerts else "",
+        }
+    )
+    out["cause"] = (
+        out["first_day"].dt.strftime("%Y-%m-%d").map(SUPPLY_CAUSES).fillna("unknown, to label")
+    )
+    return out.reset_index().sort_values("first_day", ascending=False).reset_index(drop=True)

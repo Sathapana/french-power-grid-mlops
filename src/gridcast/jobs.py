@@ -394,6 +394,57 @@ def publish_backtest(store_uri, backtest_dir=None):
     return {"backtest_id": run, "bytes": {k: len(v) for k, v in files.items()}}
 
 
+def publish_supply_replay(store_uri, first="2022-01-01", last=None):
+    """Replay the nuclear supply detector over the warehouse's history for the dashboard.
+
+    Writes backtests/supply/{alerts,scores}.parquet and meta.json (ADR-0012, ADR-0014).
+    Needs the warehouse (``int_grid_latest``), like the backtests.
+    """
+    from datetime import date as _date
+
+    import psycopg
+
+    from gridcast import pg, supply
+    from gridcast.dashboard import BACKTESTS, day_notes
+    from gridcast.monitor import replay_supply
+    from gridcast.store import open_store, to_parquet_bytes
+
+    first = _date.fromisoformat(first)
+    # A year, not NEEDED_DAYS: the 56-day scale skips unscored days (24 Dec - 2 Jan,
+    # holidays), and a short history leaves early January's scale half-filled (3 Jan 2022
+    # scores -4.2 from 130 days of history, -4.0 from 7 months or more).
+    since = first - timedelta(days=365)
+    sql = (
+        f"select {', '.join(supply.COLUMNS)} from intermediate.int_grid_latest "
+        "where region_code = 'FR' and paris_date >= %s"
+        + (" and paris_date <= %s" if last else "")
+        + " order by ts_utc"
+    )
+    with psycopg.connect(pg.dsn_from_env()) as conn:
+        rows = conn.execute(sql, (since, last) if last else (since,)).fetchall()
+    grid = pd.DataFrame(rows, columns=supply.COLUMNS)
+    for c in supply.COLUMNS[1:]:
+        grid[c] = grid[c].astype(float)
+    alerts_, scores_ = replay_supply(grid, first)
+    if len(alerts_):
+        alerts_["note"] = day_notes(alerts_["ts_paris"].dt.normalize())
+    meta = {
+        "version": supply.VERSION,
+        "k": supply.K,
+        "first": str(first),
+        "last": str(scores_["ts_utc"].max().tz_convert("Europe/Paris").date()),
+        "alerts": len(alerts_),
+        "incidents": int(alerts_["incident_id"].nunique()) if len(alerts_) else 0,
+    }
+    files = {
+        f"{BACKTESTS}supply/alerts.parquet": to_parquet_bytes(alerts_),
+        f"{BACKTESTS}supply/scores.parquet": to_parquet_bytes(scores_),
+        f"{BACKTESTS}supply/meta.json": json.dumps(meta).encode(),
+    }
+    open_store(store_uri).commit(files, f"publish nuclear supply replay {first}..{meta['last']}")
+    return {**meta, "bytes": {k: len(v) for k, v in files.items()}}
+
+
 def reconcile(store_uri, months=None):
     """Monthly: tr vs consolidated for every month newly consolidated (ADR-0016)."""
     import httpx

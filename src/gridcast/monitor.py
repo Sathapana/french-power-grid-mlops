@@ -255,3 +255,52 @@ def replay_backtest(points: pd.DataFrame, model: str = "lgbm_wls_cqr") -> pd.Dat
     out = assign_incidents(pd.DataFrame(rows), pd.DataFrame())
     out["ts_paris"] = out["ts_utc"].dt.tz_convert(PARIS).dt.tz_localize(None)
     return out.drop(columns="new_incident").sort_values("ts_utc").reset_index(drop=True)
+
+
+def replay_supply(grid: pd.DataFrame, first: date) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The live nuclear supply detector (ADR-0014) over history: (alerts, scores).
+
+    ``grid``: national rows (``supply.COLUMNS``) from ``supply.NEEDED_DAYS`` before
+    ``first``. The same scores and ``detect`` rule as the hourly job; alerts are grouped
+    into incidents with the supply family's 36 h cooldown. ``scores`` has, per slot from
+    ``first`` on, the actual, the expected output, the 6 h mean residual and z (float32),
+    for charts.
+    """
+    from gridcast import supply
+
+    sc = supply.scores(supply.prepare(grid))
+    sc = sc[sc["paris_date"] >= pd.Timestamp(first)]
+    hol = supply.public_holidays()
+    rows = []
+    for day, g in sc.groupby("paris_date"):
+        if not supply.eligible(day, hol):
+            continue
+        hit = g[g["z"] <= -supply.K]
+        if hit.empty:
+            continue
+        r = hit.iloc[0]
+        rows.append(
+            {
+                "region_code": "FR",
+                "target_date": pd.Timestamp(day),
+                "ts_utc": r["ts_utc"],
+                "kind": supply.KIND,
+                "z": float(g["z"].min()),
+                "severity": -float(g["z"].min()),
+                "residual_mw": float(g["mean6h_mw"].min()),
+                "actual_mw": float(r["nuclear_mw"]),
+                "expected_mw": float(r["expected_mw"]),
+                "model_version": supply.VERSION,
+            }  # fmt: skip
+        )
+    alerts_ = (
+        assign_incidents(pd.DataFrame(rows), pd.DataFrame()).drop(columns="new_incident")
+        if rows
+        else pd.DataFrame(columns=["incident_id", "ts_utc", "target_date", "z"])
+    )
+    if len(alerts_):
+        alerts_["ts_paris"] = alerts_["ts_utc"].dt.tz_convert(PARIS).dt.tz_localize(None)
+    keep = sc[["ts_utc", "nuclear_mw", "expected_mw", "mean6h_mw", "z"]].copy()
+    for c in keep.columns[1:]:
+        keep[c] = keep[c].astype("float32")
+    return alerts_.reset_index(drop=True), keep.reset_index(drop=True)

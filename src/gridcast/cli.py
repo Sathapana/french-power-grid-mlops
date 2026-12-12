@@ -170,6 +170,16 @@ def publish_backtest(
 
 
 @app.command()
+def publish_supply_replay(
+    store: StoreOpt = "local:data/archive",
+    first: Annotated[str, typer.Option(help="First Paris day scored.")] = "2022-01-01",
+    last: Annotated[str | None, typer.Option(help="Last Paris day (default: latest).")] = None,
+) -> None:
+    """Replay the nuclear supply detector over history for the dashboard (needs Postgres)."""
+    _echo(jobs.publish_supply_replay(store, first, last))
+
+
+@app.command()
 def reconcile(
     store: StoreOpt = "local:data/archive",
     month: Annotated[
