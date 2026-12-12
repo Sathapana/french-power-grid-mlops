@@ -21,3 +21,4 @@ data.gouv.fr and Open-Meteo APIs. Where they conflict with `docs/framing-dossier
 | [0013](0013-alert-labels-and-band-tracking.md) | One GitHub Issue per alert incident, verdict labels synced to the Hub for precision; online quantile tracking of the served band (η 0.02) |
 | [0014](0014-nuclear-supply-detector.md) | Per-fuel z-scores cannot separate the 2023 strikes; a weekday nuclear shortfall model (availability + residual demand) flags them at 2.7 incidents/year |
 | [0015](0015-drift-by-regime-and-promotion-gate.md) | Weekly drift by weather regime and season (novelty, within-regime error ratio; Evidently dropped), shadow track + promotion gate (28 days, pinball, coverage band) |
+| [0016](0016-tr-vs-consolidated-reconciliation.md) | Monthly reconciliation of tr with consolidated data: revisions, scores on tr vs consolidated, alerts that vanish |

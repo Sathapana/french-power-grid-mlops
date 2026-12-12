@@ -39,6 +39,10 @@ Weekend 11 done: a weekly drift check splits live errors by weather regime and s
 cold month reads as covariate drift, not as model degradation. A new card earns production
 only through a gate on 28 days of live shadow track against the current one
 ([ADR-0015](docs/adr/0015-drift-by-regime-and-promotion-gate.md)).
+Weekend 12 done: once RTE publishes a month of consolidated data (about 3 months late), a
+weekly job reconciles it with the tr log. It reports revisions, forecast scores on tr vs
+consolidated, and alerts that vanish on consolidated data
+([ADR-0016](docs/adr/0016-tr-vs-consolidated-reconciliation.md)).
 
 ## Why the collector comes first
 
@@ -173,6 +177,7 @@ uv run python scripts/band_tracking.py         # frozen vs rolling vs tracked ba
 uv run gridcast golden-supply                  # nuclear supply detector replays (--build re-cuts)
 uv run gridcast drift --store hf:<you>/fr-grid-archive --model hf:<you>/fr-grid-model
 uv run gridcast gate --store hf:<you>/fr-grid-archive --production hf:<you>/fr-grid-model
+uv run gridcast reconcile --store hf:<you>/fr-grid-archive   # months newly consolidated
 uv run gridcast alert-report --store hf:<you>/fr-grid-archive   # alert precision from labels
 
 # Dashboard (reads the Hub archive; GRIDCAST_STORE=local:data/archive for a local one)
@@ -228,7 +233,7 @@ src/gridcast/   ingest/ (odre, normalize, revision_log, collect, backfill, holid
                 eval/ (metrics, backtest, gbm_backtest, golden, gbm_golden, supply_golden),
                 features.py (day-ahead features), live_features.py (the same rows from the Hub),
                 forecast.py (the one forecast path), issue.py, alerts.py (rule), monitor.py
-                (hourly alert job), supply.py (nuclear supply detector), drift.py (drift by regime),
+                (hourly alert job), supply.py (nuclear supply detector), drift.py (drift by regime), consolidation.py (tr vs cons-def),
                 gate.py (promotion gate), tracker.py (alert issues, labels, precision), hub.py (model card),
                 serve/api.py (FastAPI), dashboard.py (dashboard data), timegrid.py, holidays.py,
                 store.py, pg.py, jobs.py, cli.py

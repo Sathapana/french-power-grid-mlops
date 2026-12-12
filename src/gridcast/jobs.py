@@ -340,6 +340,17 @@ def drift(store_uri, model_source, now=None, open_issue=False):
     return report
 
 
+def reconcile(store_uri, months=None):
+    """Monthly: tr vs consolidated for every month newly consolidated (ADR-0016)."""
+    import httpx
+
+    from gridcast import consolidation
+    from gridcast.store import open_store
+
+    http = httpx.Client(timeout=60, headers={"User-Agent": "gridcast/0.1"})
+    return consolidation.run(open_store(store_uri), OdreClient(), http, months)
+
+
 def gate(store_uri, candidate, production, min_days=None, now=None):
     """Promotion gate: the candidate card against production on the shadow track."""
     from gridcast import gate as g

@@ -1,0 +1,43 @@
+name: reconcile
+
+# ADR-0016: once RTE publishes a whole month of consolidated data (about 3 months late),
+# compare it with the tr revision log and the forecasts issued that month: revision error
+# of the first and latest tr value, scores on tr vs consolidated, and alerts that vanish on
+# consolidated data. Writes consolidated/ and reports/reconcile/ to the Hub. Runs weekly so
+# a month is picked up within days of publication; a run with nothing due costs one call.
+on:
+  schedule:
+    - cron: "41 5 * * 3" # Wednesdays
+  workflow_dispatch:
+    inputs:
+      month:
+        description: "YYYY-MM to (re)reconcile; empty = every month newly consolidated"
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: reconcile
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked --no-default-groups
+      - name: reconcile tr against consolidated data
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GRIDCAST_STORE: ${{ vars.GRIDCAST_STORE }}
+          MONTH: ${{ inputs.month }}
+        run: |
+          set -o pipefail
+          args=(--store "$GRIDCAST_STORE")
+          if [ -n "$MONTH" ]; then args+=(--month "$MONTH"); fi
+          uv run gridcast reconcile "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"

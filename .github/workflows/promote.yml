@@ -43,7 +43,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0 # a push can carry several commits: diff against event.before
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
@@ -56,7 +56,12 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "${{ inputs.card }}=true" >> "$GITHUB_OUTPUT"
           else
-            files=$(git diff --name-only HEAD~1 HEAD)
+            before="${{ github.event.before }}"
+            if [ -z "$before" ] || ! git cat-file -e "$before^{commit}" 2>/dev/null; then
+              files=$(printf "models/production/\nmodels/challenger/\n") # new branch / forced
+            else
+              files=$(git diff --name-only "$before" "${{ github.sha }}")
+            fi
             echo "$files" | grep -q '^models/production/' && echo "production=true" >> "$GITHUB_OUTPUT"
             echo "$files" | grep -q '^models/challenger/' && echo "challenger=true" >> "$GITHUB_OUTPUT"
           fi

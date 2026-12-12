@@ -142,6 +142,17 @@ def promote(
 
 
 @app.command()
+def reconcile(
+    store: StoreOpt = "local:data/archive",
+    month: Annotated[
+        list[str] | None, typer.Option(help="YYYY-MM; default: every month newly consolidated.")
+    ] = None,
+) -> None:
+    """tr vs RTE's consolidated data: revisions, scores, alerts (ADR-0016)."""
+    _echo(jobs.reconcile(store, month))
+
+
+@app.command()
 def drift(
     store: StoreOpt = "local:data/archive",
     model: Annotated[
