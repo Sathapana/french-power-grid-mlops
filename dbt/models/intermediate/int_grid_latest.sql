@@ -26,9 +26,23 @@ with base as (
         where touched.region_code = v.region_code
           and touched.ts_utc = v.ts_utc
           and (
-              touched.loaded_at_utc >= (
-                  select coalesce(max(loaded_at_utc), '1900-01-01'::timestamptz) - interval '1 hour'
-                  from {{ this }}
+              -- tr arrives in small, frequent loads: re-rank what was loaded in the last hour.
+              (
+                  touched.source_vintage = 'tr'
+                  and touched.loaded_at_utc >= (
+                      select coalesce(max(loaded_at_utc), '1900-01-01'::timestamptz) - interval '1 hour'
+                      from {{ this }}
+                  )
+              )
+              -- cons-def is reloaded as one whole batch: only a batch newer than the last one
+              -- built. A margin here would re-rank all ~3 M rows on every run after a reload.
+              or (
+                  touched.source_vintage != 'tr'
+                  and touched.loaded_at_utc > (
+                      select coalesce(max(loaded_at_utc), '1900-01-01'::timestamptz)
+                      from {{ this }}
+                      where source_vintage != 'tr'
+                  )
               )
               or (
                   touched.source_vintage = 'tr'

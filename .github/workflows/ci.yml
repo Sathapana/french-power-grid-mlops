@@ -54,6 +54,18 @@ jobs:
           uv run gridcast load-weather --raw-dir tests/fixtures/ci/weather --store local:tests/fixtures/ci/archive
       - name: dbt build (models + tests)
         run: uv run gridcast dbt build
+      # A second run takes the is_incremental() branch. With no new cons-def batch it must
+      # not rewrite a single consolidated/definitive row (a "- 1 hour" margin on loaded_at
+      # once re-inserted all of them on every run). Rewritten rows get a newer xmin.
+      - name: dbt incremental run leaves cons-def rows alone
+        run: |
+          set -o pipefail
+          xid=$(psql "$GRIDCAST_PG_DSN" -Atc "select txid_current()")
+          uv run gridcast dbt build --select int_grid_vintages int_grid_latest
+          n=$(psql "$GRIDCAST_PG_DSN" -Atc "select count(*) from intermediate.int_grid_vintages
+                where source_vintage != 'tr' and xmin::text::bigint > $xid")
+          echo "cons-def rows rewritten by the incremental run: $n"
+          test "$n" = 0
       - name: live feature rebuild matches the dbt mart
         run: uv run pytest -m warehouse
 

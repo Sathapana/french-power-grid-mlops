@@ -28,8 +28,10 @@ with vintages as (
     union all
     select * from {{ ref('stg_odre__cons_def') }}
     {% if is_incremental() %}
-    where loaded_at_utc >= (
-        select coalesce(max(loaded_at_utc), '1900-01-01'::timestamptz) - interval '1 hour'
+    -- One whole batch per reload: take it only when it is newer than the last one built.
+    -- (A "- 1 hour" margin re-inserted all ~3 M rows on every run within the hour.)
+    where loaded_at_utc > (
+        select coalesce(max(loaded_at_utc), '1900-01-01'::timestamptz)
         from {{ this }}
         where source_vintage != 'tr'
     )

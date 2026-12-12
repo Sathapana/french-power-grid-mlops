@@ -25,13 +25,16 @@ def test_issue_refusal_is_one_clear_line(tmp_path):
 
 
 def test_python_m_gridcast_cli_exposes_bottom_commands():
+    import os
     import subprocess
     import sys
 
+    # Rich draws boxes in UTF-8; decode as UTF-8 whatever the locale (cp874 on Thai Windows).
     proc = subprocess.run(
         [sys.executable, "-m", "gridcast.cli", "--help"],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         check=True,
     )
     for cmd in ("fetch-weather", "load-weather", "weather-snapshot", "backtest-gbm"):
