@@ -34,6 +34,10 @@ COLUMNS = [
 ]  # fmt: skip
 
 
+class TooEarly(ValueError):
+    """The issue time of the target has not come yet: nothing to do, not a failure."""
+
+
 def default_target(now: pd.Timestamp) -> date:
     """Tomorrow in Paris."""
     return (now.tz_convert(PARIS) + pd.Timedelta(days=1)).date()
@@ -134,7 +138,7 @@ def issue(
     target = target or default_target(now)
     t0 = issue_time(target)
     if now < t0:
-        raise ValueError(f"too early: the forecast for {target} is issued at {t0} (UTC)")
+        raise TooEarly(f"too early: the forecast for {target} is issued at {t0} (UTC)")
     prefix = f"forecasts/date={target:%Y-%m-%d}/{card.version}__"
     existing = [p for p in store.list(f"forecasts/date={target:%Y-%m-%d}/") if p.startswith(prefix)]
     if existing and not force:

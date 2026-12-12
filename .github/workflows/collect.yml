@@ -42,10 +42,16 @@ jobs:
           test -n "$GRIDCAST_STORE" || { echo "::error::GRIDCAST_STORE variable is not set"; exit 1; }
           uv run gridcast collect --lookback-hours "$LOOKBACK_HOURS" | tee -a "$GITHUB_STEP_SUMMARY"
       # After the tr step on purpose: a weather outage must never cost a tr snapshot.
+      # Non-fatal: Open-Meteo sometimes answers 429 to GitHub's shared runner IPs, and the
+      # issuer only needs one snapshot in the 36 h before t0 (it refuses loudly without one).
       - name: snapshot weather forecast
+        continue-on-error: true
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           GRIDCAST_STORE: ${{ vars.GRIDCAST_STORE }}
         run: |
           set -o pipefail
-          uv run gridcast weather-snapshot | tee -a "$GITHUB_STEP_SUMMARY"
+          uv run gridcast weather-snapshot | tee -a "$GITHUB_STEP_SUMMARY" || {
+            echo "::warning::weather snapshot failed (see log); the next hourly run retries"
+            exit 1
+          }

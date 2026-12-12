@@ -165,9 +165,14 @@ def issue(
     force: Annotated[bool, typer.Option(help="Reissue even if this version already did.")] = False,
 ) -> None:
     """Issue the day-ahead forecast for D from tr data as known at D-1 12:00 Paris."""
+    from gridcast.issue import TooEarly
+
     try:
         result = jobs.issue(store, model, _date(target_date), force)
-    except ValueError as e:  # refusals (too early, stale or missing inputs): one clear line
+    except TooEarly as e:  # GitHub's schedule often fires hours early: a skip, not a failure
+        typer.echo(f"issue skipped: {e}", err=True)
+        raise typer.Exit(0) from None
+    except ValueError as e:  # refusals (stale or missing inputs): one clear line
         typer.echo(f"issue refused: {e}", err=True)
         raise typer.Exit(1) from None
     _echo(result)
