@@ -244,3 +244,31 @@ def test_backtest_publish_load_and_page(tmp_path, monkeypatch):
     assert any(h.value.startswith("Anomalies") for h in at.subheader)
     at.sidebar.selectbox[0].set_value("53").run()
     assert not at.exception and at.subheader[0].value.startswith("Bretagne")
+
+
+def test_app_forgets_gridcast_after_a_pull(tmp_path, monkeypatch):
+    import importlib.util
+    import sys
+    import time
+
+    import gridcast
+    from gridcast import dashboard
+
+    spec = importlib.util.spec_from_file_location(
+        "router_under_test", Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py"
+    )
+    router = importlib.util.module_from_spec(spec)
+    page = type("Page", (), {"run": lambda self: None})()
+    monkeypatch.setattr("streamlit.navigation", lambda pages: page)
+    # Put back the modules this test drops, so later tests see the same objects.
+    saved = {n: m for n, m in sys.modules.items() if n.split(".")[0] == "gridcast"}
+    for name, module in saved.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    spec.loader.exec_module(router)  # runs the check once: nothing changed, nothing dropped
+    assert sys.modules["gridcast.dashboard"] is dashboard
+    monkeypatch.setattr(gridcast, "IMPORTED_AT", time.time() - 10**9)  # files newer than that
+    router.drop_stale_gridcast()
+    assert "gridcast.dashboard" not in sys.modules and "gridcast" not in sys.modules
+    import gridcast.dashboard as fresh  # noqa: E402
+
+    assert fresh is not dashboard
