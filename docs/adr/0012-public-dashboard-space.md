@@ -135,5 +135,8 @@ keeps ADR-0006.
   wakes it.
 - **Resources:** about 2.7 GB of memory at most.
 
-The hourly static page stays the always-on public face and links to the app.
+The hourly static page stays the always-on public face and links to the app, deployed at
+https://french-gridcast.streamlit.app. Both front ends pick a day's band the same way
+(`dashboard.band_version`): production's, or that of the model that issued on a day
+production did not.
 

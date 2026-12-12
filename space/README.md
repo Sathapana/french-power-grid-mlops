@@ -18,6 +18,8 @@ regions, issued every day at 12:00 Paris and scored against RTE's real-time actu
 - Forecasts, actuals and alerts are read from the public archive
   [SathapanaC/fr-grid-archive](https://huggingface.co/datasets/SathapanaC/fr-grid-archive).
 - The production model is [SathapanaC/fr-grid-model](https://huggingface.co/SathapanaC/fr-grid-model).
+- Older days and the whole 2024-2026 backtest: the interactive app at
+  [french-gridcast.streamlit.app](https://french-gridcast.streamlit.app).
 - Code, method and decisions: [github.com/Sathapana/french-power-grid-mlops](https://github.com/Sathapana/french-power-grid-mlops).
 
 This Space is one static page, rebuilt every hour by a GitHub Actions workflow from the

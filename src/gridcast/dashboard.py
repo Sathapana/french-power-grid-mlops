@@ -139,6 +139,16 @@ def day_frame(win: Window, target: date, region: str, production: str | None) ->
     return out.sort_values("ts_utc").reset_index(drop=True)
 
 
+def band_version(win: Window, target: date, region: str, production: str | None) -> str | None:
+    """Whose band a day shows: production's, or on a day it did not issue (before its
+    promotion), the model that did."""
+    fc = win.forecasts[
+        (win.forecasts["target_date"] == pd.Timestamp(target))
+        & (win.forecasts["region_code"] == region)
+    ]
+    return production_version(fc, production)
+
+
 def live_scores(win: Window) -> pd.DataFrame:
     """Per model version and region, over the issued slots whose actual exists:
     MAE, MAPE, 90% coverage and the number of slots and days. RTE is a row for France."""

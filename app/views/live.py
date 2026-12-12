@@ -63,10 +63,11 @@ if target is None:
     st.info("No forecast has been issued in the selected window yet.")
     st.stop()
 
-day = D.day_frame(win, target, region, prod)
+band = D.band_version(win, target, region, prod)
+day = D.day_frame(win, target, region, band)
 if day.empty or "q50" not in day:
     st.warning(
-        f"No forecast from the production model for {D.REGION_NAMES[region]} on {target}. "
+        f"No forecast for {D.REGION_NAMES[region]} on {target}. "
         "Before weekend 6 only France was forecast (MSTL); an issue may also have been refused."
     )
 else:
@@ -106,7 +107,11 @@ else:
         c1.metric("Slots with an actual", f"{len(judged)} / {len(day)}")
         c2.metric("MAE (median)", f"{(judged['y'] - judged['q50']).abs().mean():,.0f} MW")
         c3.metric("Inside the 90% band", f"{inside:.0%}")
-    st.caption("Shaded: the 90% band (q05-q95) of the production model.")
+    st.caption(
+        "Shaded: the 90% band (q05-q95) of the production model."
+        if band == prod
+        else f"Shaded: the 90% band (q05-q95) of `{band}`: production did not issue this day."
+    )
 
 st.subheader("Live scores over the window")
 scores = D.live_scores(win)

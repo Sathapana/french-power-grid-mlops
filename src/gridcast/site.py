@@ -30,6 +30,7 @@ from gridcast.timegrid import PARIS
 REPO = "https://github.com/Sathapana/french-power-grid-mlops"
 ARCHIVE = "https://huggingface.co/datasets/SathapanaC/fr-grid-archive"
 PLOTLY = "https://cdn.plot.ly/plotly-2.35.2.min.js"
+APP = "https://french-gridcast.streamlit.app"  # Streamlit Community Cloud: history + backtest
 NAMES = {"q50": "forecast (median)", "y": "actual", "rte_d1_mw": "RTE day-ahead"}
 
 
@@ -48,11 +49,9 @@ def days_payload(win: D.Window, production: str | None) -> dict:
         for target in targets:
             # A day production did not issue (before it was promoted) shows the band of
             # the model that did; its median is then labelled with that version.
-            fc = win.forecasts[(win.forecasts["target_date"] == pd.Timestamp(target))
-                               & (win.forecasts["region_code"] == region)]  # fmt: skip
-            if fc.empty:
+            primary = D.band_version(win, target, region, production)
+            if primary is None:
                 continue
-            primary = D.production_version(fc, production)
             day = D.day_frame(win, target, region, primary)
             if day.empty or "q50" not in day:
                 continue
@@ -136,6 +135,7 @@ def render(win: D.Window, production: str | None) -> str:
     return PAGE.format(
         plotly=PLOTLY,
         repo=REPO,
+        app=APP,
         archive=ARCHIVE,
         production=prod,
         built=f"{win.now:%Y-%m-%d %H:%M}",
@@ -188,6 +188,8 @@ PAGE = """<!DOCTYPE html>
            white-space: nowrap; }}
   #chart {{ height: 420px; }}
   code {{ font-size: .85em; }}
+  .app {{ margin: .75rem 0 0; padding: .6rem .8rem; border: 1px solid var(--line);
+          border-radius: 6px; }}
 </style>
 </head>
 <body>
@@ -196,6 +198,9 @@ PAGE = """<!DOCTYPE html>
 known then, scored against RTE's real-time actuals: the live track, nothing is backfilled.
 Production model: <code>{production}</code>. Page built {built} UTC, rebuilt every hour.
 <a href="{repo}">Code and method</a> &middot; <a href="{archive}">data archive</a>.</p>
+<p class="app">Older days and the whole 2024-2026 backtest, every model, any region:
+<a href="{app}">open the interactive app</a> <span class="note">(it may take a moment to
+wake up)</span>.</p>
 
 <div class="controls">
   <label>Region <select id="region"></select></label>

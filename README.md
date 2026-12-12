@@ -26,7 +26,9 @@ Weekend 8 done: a public dashboard shows each issued day's band, median, actuals
 for any of the 13 series, plus live scores and the alert log. It reads the Hub only. Since
 Docker Spaces now need a paid plan, it is a static page on a free Hugging Face Space,
 rebuilt every hour. The Streamlit app, with the whole 2024-2026 backtest to browse, runs
-on Streamlit Community Cloud ([ADR-0012](docs/adr/0012-public-dashboard-space.md)).
+on Streamlit Community Cloud ([ADR-0012](docs/adr/0012-public-dashboard-space.md)):
+[static page](https://sathapanac-gridcast.static.hf.space),
+[interactive app](https://french-gridcast.streamlit.app).
 Level 3, weekend 9 done: every alert incident opens a GitHub Issue. Its verdict label
 (`true_outage`, `weather_regime`, `upstream_data_glitch`, `false_alarm`) syncs to the Hub,
 where alert precision is computed. The served band now tracks its own misses online, which
