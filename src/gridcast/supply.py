@@ -97,7 +97,13 @@ def prepare(grid: pd.DataFrame) -> pd.DataFrame:
     x["sun"] = sunday.astype(float)
     x["sat"] = (local.dt.day_of_week == 5).astype(float)
     x["rd"] = x["consumption_mw"] - x["wind_mw"].fillna(0) - x["solar_mw"].fillna(0)
-    x["avail"] = x["nuclear_mw"].shift(48).rolling(AVAIL_SLOTS, min_periods=AVAIL_SLOTS // 2).max()
+    if len(x):
+        full = pd.date_range(x["ts_utc"].min(), x["ts_utc"].max(), freq="30min", tz="UTC")
+        nuc = x.set_index("ts_utc")["nuclear_mw"].reindex(full)
+        avail = nuc.shift(48).rolling(AVAIL_SLOTS, min_periods=AVAIL_SLOTS // 2).max()
+        x["avail"] = avail.reindex(x["ts_utc"]).to_numpy()
+    else:
+        x["avail"] = pd.Series(dtype=float)
     return x
 
 
@@ -130,12 +136,27 @@ def scores(x: pd.DataFrame, first: pd.Timestamp | None = None) -> pd.DataFrame:
     # into Sunday night's modulation would otherwise flag Monday 00:00.
     hol = public_holidays()
     ok = out["paris_date"].map({d: eligible(d, hol) for d in out["paris_date"].unique()})
-    s = out["residual_mw"].where(ok).rolling(WINDOW_SLOTS, min_periods=WINDOW_SLOTS).mean()
-    n = SCALE_DAYS * 48
-    centre = s.rolling(n, min_periods=n // 4).median()
-    scale = 1.4826 * (s - centre).abs().shift(48).rolling(n, min_periods=n // 4).median()
+    if len(out):
+        full = pd.date_range(out["ts_utc"].min(), out["ts_utc"].max(), freq="30min", tz="UTC")
+        res_grid = (
+            out.set_index("ts_utc")["residual_mw"]
+            .where(pd.Series(ok.to_numpy(), index=out["ts_utc"]))
+            .reindex(full)
+        )
+        s_grid = res_grid.rolling(WINDOW_SLOTS, min_periods=WINDOW_SLOTS).mean()
+        n = SCALE_DAYS * 48
+        centre = s_grid.rolling(n, min_periods=n // 4).median()
+        scale_grid = (
+            1.4826 * (s_grid - centre).abs().shift(48).rolling(n, min_periods=n // 4).median()
+        )
+        s = pd.Series(s_grid.reindex(out["ts_utc"]).to_numpy(), index=out.index)
+        scale = pd.Series(scale_grid.reindex(out["ts_utc"]).to_numpy(), index=out.index)
+    else:
+        s = pd.Series(dtype=float, index=out.index)
+        scale = pd.Series(dtype=float, index=out.index)
+    valid_scale = scale.where(np.isfinite(scale) & (scale > 0))
     out["mean6h_mw"] = s
-    out["z"] = s / scale
+    out["z"] = s / valid_scale
     return out
 
 

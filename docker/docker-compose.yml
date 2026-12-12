@@ -5,12 +5,13 @@ name: gridcast
 services:
   postgres:
     image: postgres:16
+    restart: unless-stopped
     environment:
       POSTGRES_USER: gridcast
       POSTGRES_PASSWORD: gridcast
       POSTGRES_DB: gridcast
     ports:
-      - "${GRIDCAST_PG_PORT:-5433}:5432"  # 5433: avoids clashing with a native Postgres
+      - "127.0.0.1:${GRIDCAST_PG_PORT:-5433}:5432"  # 5433: avoids clashing with a native Postgres
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./postgres-init:/docker-entrypoint-initdb.d:ro
@@ -22,18 +23,25 @@ services:
 
   prefect:
     image: prefecthq/prefect:3-python3.12
+    restart: unless-stopped
     command: prefect server start --host 0.0.0.0
     environment:
       PREFECT_API_DATABASE_CONNECTION_URL: postgresql+asyncpg://gridcast:gridcast@postgres:5432/prefect
       PREFECT_SERVER_ANALYTICS_ENABLED: "false"
       PREFECT_UI_API_URL: http://localhost:4200/api
     ports:
-      - "4200:4200"
+      - "127.0.0.1:4200:4200"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:4200/api/health', timeout=3)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     depends_on:
       postgres:
         condition: service_healthy
 
   mlflow:
+    restart: unless-stopped
     build:
       context: .
       dockerfile: mlflow.Dockerfile
@@ -43,27 +51,34 @@ services:
       --artifacts-destination /mlartifacts
       --allowed-hosts "localhost:*,127.0.0.1:*,mlflow:*"
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"
     volumes:
       - mlartifacts:/mlartifacts
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:5000/health', timeout=3)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     depends_on:
       postgres:
         condition: service_healthy
 
   api:
+    restart: unless-stopped
     build:
       context: ..
       dockerfile: docker/Dockerfile
     environment:
       # Where issued forecasts live: local:/data/archive (mounted below) or hf:<owner>/<repo>.
       GRIDCAST_STORE: ${GRIDCAST_STORE:-local:/data/archive}
-      GRIDCAST_MODEL_CARD: ${GRIDCAST_MODEL_CARD:-/data/model/model.json}
+      GRIDCAST_MODEL_CARD: ${GRIDCAST_MODEL_CARD:-/models/production/model.json}
       GRIDCAST_PG_DSN: postgresql://gridcast:gridcast@postgres:5432/gridcast
       HF_TOKEN: ${HF_TOKEN:-}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - ../data:/data:ro
+      - ../models:/models:ro
     depends_on:
       postgres:
         condition: service_healthy

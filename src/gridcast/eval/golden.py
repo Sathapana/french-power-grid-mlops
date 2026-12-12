@@ -173,3 +173,92 @@ def alert_times(event: GoldenEvent, history: pd.Series, band: RelativeBand) -> l
     fc = forecast_day(MSTLForecaster(), history, event.target, band=band)
     y = _synthetic_actuals(event, fc, history.reindex(fc["ts_utc"]).to_numpy(dtype=float))
     return [f"{a.kind}@{a.ts_utc.tz_convert(PARIS):%H:%M}" for a in alerts.evaluate(fc.assign(y=y))]
+
+
+def replay_gbm_smoke(card) -> list[ReplayResult]:
+    """Synthetic 13-region golden smoke replays for a candidate ``GbmCard``."""
+    from gridcast import features as F
+    from gridcast import live_features as L
+    from gridcast.models.reconcile import reconcile_frame
+
+    scenarios = [
+        ("gbm_normal_weekday", date(2026, 11, 18), 8.0, False),
+        ("gbm_autumn_dst_plus_2d", date(2026, 10, 27), 11.0, True),
+        ("gbm_cold_onset", date(2026, 12, 10), -1.0, False),
+    ]
+    forecaster = card.forecaster()
+    corr = card.corrections()
+    bottom = card.regions[1:]
+    results: list[ReplayResult] = []
+
+    for key, target, base_temp, drop_autumn_dst in scenarios:
+        lo_day = target - timedelta(days=L.LOAD_DAYS + 2)
+        slots = L.slot_frame(lo_day, target)
+        if drop_autumn_dst:
+            omit = pd.to_datetime(["2026-10-25 00:00", "2026-10-25 00:30"], utc=True)
+            slots = slots[~slots["ts_utc"].isin(omit)].reset_index(drop=True)
+        shape = 1.0 + 0.15 * np.sin((slots["slot_of_day"] / 48.0 - 0.3) * 2 * np.pi)
+        load_parts = [
+            pd.DataFrame(
+                {
+                    "region_code": r,
+                    "ts_utc": slots["ts_utc"],
+                    "consumption_mw": (1500.0 * (k + 1) * shape).round(),
+                }
+            )
+            for k, r in enumerate(bottom)
+        ]
+        reg_load = pd.concat(load_parts, ignore_index=True)
+        nat_load = reg_load.groupby("ts_utc", as_index=False)["consumption_mw"].sum()
+        load = pd.concat([nat_load.assign(region_code="FR"), reg_load], ignore_index=True)
+
+        temp_parts = [
+            pd.DataFrame(
+                {
+                    "region_code": r,
+                    "ts_utc": slots["ts_utc"],
+                    "value": base_temp
+                    + 2.0 * np.sin((slots["slot_of_day"] / 48.0 - 0.3) * 2 * np.pi),
+                }
+            )
+            for r in card.regions
+        ]
+        temp_df = pd.concat(temp_parts, ignore_index=True)
+        rows = L.mart_rows(load, temp_df, temp_df, target, card.regions)
+        feats = F.build_features(rows, "fc")
+        tgt = (rows["paris_date"] == pd.Timestamp(target)).to_numpy()
+        rows_t, feats_t = rows[tgt].reset_index(drop=True), feats[tgt].reset_index(drop=True)
+
+        pred = forecaster.predict(feats_t[card.features])
+        out = rows_t[["region_code", "ts_utc", "ts_paris"]].copy()
+        for q in ("q05", "q50", "q95"):
+            out[q] = pred[q].to_numpy() * rows_t["mean_d9_to_d2_mw"].to_numpy()
+        out = reconcile_frame(out, card.projection, bottom)
+        for reg, idx in out.groupby("region_code").groups.items():
+            lo_b, hi_b = corr[reg].apply(*(out.loc[idx, q] for q in ("q05", "q50", "q95")))
+            out.loc[idx, "q05"], out.loc[idx, "q95"] = lo_b, hi_b
+
+        reasons: list[str] = []
+        if out[["q05", "q50", "q95"]].isna().any().any():
+            reasons.append("NaN quantiles produced")
+        if not (
+            (out["q05"] >= 0).all()
+            and (out["q05"] <= out["q50"]).all()
+            and (out["q50"] <= out["q95"]).all()
+        ):
+            reasons.append("quantile ordering or non-negativity violated")
+        wide = out.pivot_table(index="ts_utc", columns="region_code", values="q50")
+        if not np.allclose(wide["FR"], wide[bottom].sum(axis=1), rtol=1e-6):
+            reasons.append("hierarchy coherence FR != sum(regions)")
+        results.append(
+            ReplayResult(
+                key=key,
+                slots=len(wide),
+                load_alerts=0,
+                dq_alerts=0,
+                mae_mw=0.0,
+                passed=not reasons,
+                reasons=reasons,
+            )
+        )
+    return results

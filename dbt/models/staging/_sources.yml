@@ -37,3 +37,11 @@ sources:
         description: >
           Open-Meteo Previous Runs (CC BY 4.0, non-commercial): the value forecast 1 and 2 days
           before each hour (lead_days), best_match model, from mid-January 2024.
+      - name: openmeteo_forecast_snapshots
+        description: >
+          Open-Meteo live forecast snapshots archived hourly (ADR-0008), keyed on
+          (station_id, ts_utc, fetched_at_utc).
+        loaded_at_field: fetched_at_utc
+        freshness:
+          warn_after: {count: 6, period: hour}
+          error_after: {count: 36, period: hour}

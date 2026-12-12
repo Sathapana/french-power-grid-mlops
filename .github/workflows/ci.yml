@@ -8,9 +8,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:16
@@ -36,6 +41,8 @@ jobs:
       - run: uv run python docs/research/quota_check.py
       - name: unit tests + golden replays
         run: uv run pytest
+      - name: verify committed production model card
+        run: uv run gridcast verify-card --card models/production/model.json
       - name: postgres loader tests
         run: uv run pytest -m postgres
       # Real-data slice (scripts/make_ci_fixture.py): DST days, known gaps, sentinel,
@@ -44,7 +51,7 @@ jobs:
         run: |
           uv run gridcast load-cons-def --raw-dir tests/fixtures/ci
           uv run gridcast load-revisions --store local:tests/fixtures/ci/archive
-          uv run gridcast load-weather --raw-dir tests/fixtures/ci/weather
+          uv run gridcast load-weather --raw-dir tests/fixtures/ci/weather --store local:tests/fixtures/ci/archive
       - name: dbt build (models + tests)
         run: uv run gridcast dbt build
       - name: live feature rebuild matches the dbt mart
@@ -52,6 +59,7 @@ jobs:
 
   docker:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: build API image

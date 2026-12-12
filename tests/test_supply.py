@@ -158,3 +158,53 @@ def test_live_scores_on_consolidated_history_like_the_replay(tmp_path):
     assert live.loc[0, "detail"] == full[0].detail  # same z, same shortfall
     alone = monitor.supply_alerts(tr, now, [date(2022, 3, 14)])
     assert alone.empty  # 3 weeks of tr alone cannot score at all
+
+
+def test_zero_scale_does_not_emit_inf_or_false_alert():
+    last = pd.Timestamp("2026-11-26", tz="Europe/Paris") + pd.Timedelta(hours=23, minutes=30)
+    ts = pd.date_range(end=last, periods=130 * 48, freq="30min").tz_convert("UTC")
+    local = ts.tz_convert("Europe/Paris")
+    hour = local.hour + local.minute / 60
+    # Identical weekday inputs -> identical residuals -> MAD scale == 0.0 exactly.
+    df = pd.DataFrame(
+        {
+            "ts_utc": ts,
+            "consumption_mw": np.full(len(ts), 55000.0),
+            "nuclear_mw": np.full(len(ts), 40000.0),
+            "wind_mw": np.full(len(ts), 6000.0),
+            "solar_mw": np.zeros(len(ts)),
+        }
+    )
+    # Negative blip on the last day: must produce NaN z (scale == 0), never -inf / false alert.
+    day = pd.Series(local.date, index=df.index) == date(2026, 11, 26)
+    df.loc[day & (hour >= 8) & (hour < 16), "nuclear_mw"] -= 100.0
+    sc = supply.scores(supply.prepare(df))
+    assert not np.isinf(sc["z"]).any()
+    last_day = sc[sc["paris_date"] == pd.Timestamp("2026-11-26")]
+    assert last_day["mean6h_mw"].lt(0).any()
+    assert last_day["z"].isna().all()
+    assert supply.detect(df, days=[date(2026, 11, 26)]) == []
+
+
+def test_missing_slots_do_not_compress_rolling_windows():
+    g = grid()
+    local = g["ts_utc"].dt.tz_convert("Europe/Paris")
+    # Drop a 2-hour block (08:00-10:00 Paris) on 2026-11-26.
+    gap = (local.dt.date == date(2026, 11, 26)) & (local.dt.hour >= 8) & (local.dt.hour < 10)
+    g_gap = g.loc[~gap].reset_index(drop=True)
+    sc = supply.scores(supply.prepare(g_gap))
+    sc_local = sc["ts_utc"].dt.tz_convert("Europe/Paris")
+    # At 10:30 Paris, only 2 slots exist since the gap, so the 6 h window must be NaN.
+    after_gap = sc[
+        (sc_local.dt.date == date(2026, 11, 26))
+        & (sc_local.dt.hour == 10)
+        & (sc_local.dt.minute == 30)
+    ]
+    assert len(after_gap) == 1 and pd.isna(after_gap["mean6h_mw"].iloc[0])
+    # At 16:00 Paris (12 consecutive slots from 10:30..16:00), the 6 h mean is finite again.
+    recovered = sc[
+        (sc_local.dt.date == date(2026, 11, 26))
+        & (sc_local.dt.hour == 16)
+        & (sc_local.dt.minute == 0)
+    ]
+    assert len(recovered) == 1 and pd.notna(recovered["mean6h_mw"].iloc[0])

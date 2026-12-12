@@ -75,3 +75,44 @@ def test_since_filter_requires_tz():
     assert since_filter(T0) == "date_heure >= date'2026-12-09T12:05:00Z'"
     with pytest.raises(ValueError):
         since_filter(T0.replace(tzinfo=None))
+
+
+def test_since_filter_converts_non_utc_to_utc():
+    from zoneinfo import ZoneInfo
+
+    paris_dt = datetime(2026, 7, 14, 14, 5, tzinfo=ZoneInfo("Europe/Paris"))
+    assert since_filter(paris_dt) == "date_heure >= date'2026-07-14T12:05:00Z'"
+
+
+def test_odre_client_fails_fast_on_400_and_retries_503(monkeypatch):
+    import httpx
+
+    from gridcast.ingest.odre import OdreClient, OdreClientError
+
+    monkeypatch.setattr("gridcast.ingest.odre.time.sleep", lambda _: None)
+    attempts = 0
+
+    def bad_request(req: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(400, content=b"bad query")
+
+    with (
+        OdreClient(retries=3, http=httpx.Client(transport=httpx.MockTransport(bad_request))) as c,
+        pytest.raises(OdreClientError, match="HTTP 400"),
+    ):
+        c.export_parquet("eco2mix-national-tr")
+    assert attempts == 1
+
+    attempts = 0
+
+    def flaky(req: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 2:
+            return httpx.Response(503, content=b"unavailable")
+        return httpx.Response(200, content=b"ok")
+
+    with OdreClient(retries=3, http=httpx.Client(transport=httpx.MockTransport(flaky))) as c:
+        data, _ = c.export_parquet("eco2mix-national-tr")
+    assert attempts == 2 and data == b"ok"

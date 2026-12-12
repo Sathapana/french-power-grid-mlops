@@ -78,6 +78,36 @@ def weather(raw: Path) -> None:
         df.to_parquet(dest, index=False, compression="zstd")
         print(f"{dest}: {len(df):,} rows, {dest.stat().st_size / 1e3:.0f} kB")
 
+    # Seed one openmeteo_live snapshot for raw.openmeteo_forecast_snapshots in CI.
+    st = pd.read_csv("dbt/seeds/weather_stations.csv", dtype={"station_id": str})
+    ts = pd.date_range("2026-10-25 00:00", periods=48, freq="h", tz="UTC")
+    snap = pd.DataFrame(
+        [
+            (
+                sid,
+                t,
+                12.0 + (k % 5),
+                3.5 + (k % 3),
+                40.0,
+                pd.Timestamp("2026-10-25 09:00", tz="UTC"),
+            )
+            for k, sid in enumerate(st["station_id"])
+            for t in ts
+        ],
+        columns=["station_id", "ts_utc", "temp_c", "wind_ms", "cloud_cover_pct", "fetched_at_utc"],
+    )
+    snap_dest = (
+        OUT
+        / "archive"
+        / "weather"
+        / "openmeteo_live"
+        / "date=2026-10-25"
+        / "20261025T090000Z.parquet"
+    )
+    snap_dest.parent.mkdir(parents=True, exist_ok=True)
+    snap.to_parquet(snap_dest, index=False, compression="zstd")
+    print(f"{snap_dest}: {len(snap):,} rows, {snap_dest.stat().st_size / 1e3:.0f} kB")
+
 
 if __name__ == "__main__":
     main()

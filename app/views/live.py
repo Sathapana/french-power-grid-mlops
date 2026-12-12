@@ -72,7 +72,7 @@ if day.empty or "q50" not in day:
     )
 else:
     x = alt.X("ts_paris:T", title=f"{target} (Paris time)")
-    band = (
+    band_chart = (
         alt.Chart(day)
         .mark_area(opacity=0.25)
         .encode(x=x, y=alt.Y("q05:Q", title="MW", scale=alt.Scale(zero=False)), y2="q95:Q")
@@ -99,7 +99,7 @@ else:
         )
     )
     st.subheader(f"{D.REGION_NAMES[region]}, {target}")
-    st.altair_chart((band + line).properties(height=380), width="stretch")
+    st.altair_chart((band_chart + line).properties(height=380), width="stretch")
     judged = day.dropna(subset=["y"])
     if len(judged):
         inside = ((judged["y"] >= judged["q05"]) & (judged["y"] <= judged["q95"])).mean()

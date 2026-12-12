@@ -125,3 +125,41 @@ def test_two_verdicts_are_a_conflict():
              "labels": [{"name": "false_alarm"}, {"name": "true_outage"}],
              "created_at": "2026-12-12T10:00:00Z"}  # fmt: skip
     assert tracker.label_rows([issue], NOW)["verdict"].tolist() == ["conflict"]
+
+
+def test_github_retries_transient_503_and_transport_error():
+    import httpx
+
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise httpx.ConnectError("transient network blip", request=request)
+        if calls == 2:
+            return httpx.Response(503, request=request)
+        return httpx.Response(200, json=[{"number": 42, "body": ""}], request=request)
+
+    gh = tracker.GitHub("o/r", "tok", max_retries=3, backoff=0.0)
+    gh.http = httpx.Client(
+        base_url="https://api.github.com/repos/o/r", transport=httpx.MockTransport(handler)
+    )
+    issues = gh.issues()
+    assert calls == 3
+    assert len(issues) == 1 and issues[0]["number"] == 42
+
+    # Non-transient 404 is not retried.
+    calls_404 = 0
+
+    def handler_404(request: httpx.Request) -> httpx.Response:
+        nonlocal calls_404
+        calls_404 += 1
+        return httpx.Response(404, request=request)
+
+    gh.http = httpx.Client(
+        base_url="https://api.github.com/repos/o/r", transport=httpx.MockTransport(handler_404)
+    )
+    with pytest.raises(httpx.HTTPStatusError):
+        gh.issues()
+    assert calls_404 == 1

@@ -68,7 +68,8 @@ def evaluate(df: pd.DataFrame) -> list[Alert]:
         for s in starts:
             alerts.append(Alert(kind, times[s], float("nan"), f"{kind} from slot {s}"))
 
-    outside = ~dq & ((y < lo) | (y > hi))
+    band_ok = np.isfinite(lo) & np.isfinite(hi)
+    outside = ~dq & band_ok & ((y < lo) | (y > hi))
     run = 0
     last_fired: pd.Timestamp | None = None
     for i in range(len(df)):
@@ -80,7 +81,7 @@ def evaluate(df: pd.DataFrame) -> list[Alert]:
             continue
         width = hi[i] - lo[i]
         excess = (lo[i] - y[i]) if y[i] < lo[i] else (y[i] - hi[i])
-        severity = float(excess / width)
+        severity = float(excess / width) if width > 0 else (float("inf") if excess > 0 else 0.0)
         if severity < MIN_SEVERITY:
             continue
         side = "below" if y[i] < lo[i] else "above"

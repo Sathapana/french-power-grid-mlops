@@ -129,7 +129,9 @@ def national_comparison(pts: pd.DataFrame, mstl_points: pd.DataFrame) -> pd.Data
 
 def national_scores(comp: pd.DataFrame, bu: pd.DataFrame) -> dict:
     scores = score(comp)
-    common = set(comp.loc[comp["model"] == "mstl", "ts_utc"]) & set(bu["ts_utc"])
+    models = [m for m in comp["model"].unique() if m != "lgbm_bottom_up"]
+    sets = [set(comp.loc[comp["model"] == m, "ts_utc"]) for m in models]
+    common = set.intersection(*sets, set(bu["ts_utc"])) if sets else set()
     rte = comp[(comp["model"] == "rte_d1") & comp["ts_utc"].isin(common)]
     b = bu[bu["ts_utc"].isin(common)]
     if len(b):
@@ -150,15 +152,13 @@ def regional_scores(pts: pd.DataFrame, df: pd.DataFrame, model: str) -> dict:
         df[["region_code", "ts_utc", "lag_168h_mw"]], on=["region_code", "ts_utc"], how="left"
     )
     raw = pts[(pts["model"] == "lgbm_global") & pts["ts_utc"].isin(common)]
-    raw_cov = {
-        reg: metrics.coverage(x["y"], x["q05"], x["q95"]) for reg, x in raw.groupby("region_code")
-    }
     out = {}
     for reg, x in g.groupby("region_code"):
         x = x.dropna(subset=["y", "q05", "q50", "q95", "lag_168h_mw"])
+        r_reg = raw[(raw["region_code"] == reg) & raw["ts_utc"].isin(x["ts_utc"])]
         out[reg] = {
             **metrics.summarize(x["y"], x["q05"], x["q50"], x["q95"]),
-            "coverage90_raw": raw_cov.get(reg),
+            "coverage90_raw": metrics.coverage(r_reg["y"], r_reg["q05"], r_reg["q95"]),
             "persistence_mae_mw": metrics.mae(x["y"], x["lag_168h_mw"]),
             "n_slots": len(x),
         }
@@ -168,23 +168,30 @@ def regional_scores(pts: pd.DataFrame, df: pd.DataFrame, model: str) -> dict:
 COVERAGE_BAND = (0.87, 0.93)
 
 
-def choose_champion(nat: dict, coherent: set[str]) -> str:
+def choose_champion(nat: dict, coherent: set[str], *, strict: bool = False) -> str:
     """Lowest pinball among the models that meet the product requirements: coherent
     (France = sum of regions) and France coverage inside ``COVERAGE_BAND``. Falls back to
-    the lowest pinball of all LightGBM models if none qualifies."""
+    the lowest pinball of all LightGBM models if none qualifies (unless ``strict=True``)."""
     ours = {k: v for k, v in nat.items() if k.startswith("lgbm") and "pinball_mw" in v}
     ok = {
         k: v
         for k, v in ours.items()
         if k in coherent and COVERAGE_BAND[0] <= v["coverage90"] <= COVERAGE_BAND[1]
     }
+    if strict and not ok:
+        raise ValueError(f"no coherent model inside {COVERAGE_BAND}: {ours}")
     pool = ok or ours
     return min(pool, key=lambda k: pool[k]["pinball_mw"])
 
 
 def summarize(cfg, pts, imps, comp, bu, df, mstl_id) -> dict:
     nat = national_scores(comp, bu)
-    champion = choose_champion(nat, {f"lgbm_{cfg.reconcile}_cqr"})
+    coherent = {f"lgbm_{cfg.reconcile}_cqr"}
+    champion = choose_champion(nat, coherent)
+    champ_cov = nat.get(champion, {}).get("coverage90", float("nan"))
+    champion_fallback = not (
+        champion in coherent and COVERAGE_BAND[0] <= champ_cov <= COVERAGE_BAND[1]
+    )
     return {
         "backtest_id": datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ"),
         "kind": "gbm",
@@ -193,6 +200,7 @@ def summarize(cfg, pts, imps, comp, bu, df, mstl_id) -> dict:
         "national": nat,
         "regional": regional_scores(pts, df, champion),
         "champion": champion,
+        "champion_fallback": champion_fallback,
         "importance_last_refit": {
             i["model"]: dict(
                 list({k: v for k, v in i.items() if k not in ("model", "refit")}.items())[:10]

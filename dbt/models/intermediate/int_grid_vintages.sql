@@ -1,7 +1,12 @@
 {{
     config(
+        materialized='incremental',
+        incremental_strategy='delete+insert',
+        unique_key=['region_code', 'ts_utc', 'source_vintage', 'known_from_utc'],
         post_hook=[
             "create index if not exists {{ this.name }}_key_known_idx on {{ this }} (region_code, ts_utc, known_from_utc desc)",
+            "create index if not exists {{ this.name }}_known_from_idx on {{ this }} (known_from_utc)",
+            "create index if not exists {{ this.name }}_loaded_at_idx on {{ this }} (loaded_at_utc)",
             "analyze {{ this }}",
         ]
     )
@@ -13,8 +18,22 @@
 -#}
 with vintages as (
     select * from {{ ref('stg_odre__tr_revisions') }}
+    {% if is_incremental() %}
+    where known_from_utc >= (
+        select coalesce(max(known_from_utc), '1900-01-01'::timestamptz) - interval '7 days'
+        from {{ this }}
+        where source_vintage = 'tr'
+    )
+    {% endif %}
     union all
     select * from {{ ref('stg_odre__cons_def') }}
+    {% if is_incremental() %}
+    where loaded_at_utc >= (
+        select coalesce(max(loaded_at_utc), '1900-01-01'::timestamptz) - interval '1 hour'
+        from {{ this }}
+        where source_vintage != 'tr'
+    )
+    {% endif %}
 )
 
 select

@@ -82,6 +82,8 @@ class GbmCard:
     BOOSTER_DIR = "lgbm"
 
     def forecaster(self):
+        if not self.root:
+            raise ValueError("LightGBM boosters not loaded; call load_card(..., load_weights=True)")
         from gridcast.models.gbm import QuantileGBM
 
         return QuantileGBM.load(Path(self.root) / self.BOOSTER_DIR, self.quantiles)
@@ -238,18 +240,86 @@ def export_card(
         ops.append(CommitOperationAdd("README.md", readme(card).encode()))
     refs = api.list_repo_refs(repo_id, repo_type="model")
     tags = {t.name: t.target_commit for t in refs.tags}
-    if keep_previous_as and PRODUCTION_TAG in tags and keep_previous_as not in tags:
-        api.create_tag(
-            repo_id, tag=keep_previous_as, revision=tags[PRODUCTION_TAG], repo_type="model"
-        )
+    prev_prod = tags.get(PRODUCTION_TAG)
+    prev_tag = keep_previous_as
+    if prev_tag == "auto" and prev_prod:
+        prev_tag = f"prev-{pd.Timestamp.now(tz='UTC'):%Y%m%dT%H%M%SZ}"
+    if prev_tag and prev_prod and prev_tag not in tags:
+        api.create_tag(repo_id, tag=prev_tag, revision=prev_prod, repo_type="model")
     tag = tag or PRODUCTION_TAG
+    prev_oid = tags.get(tag)
     info = api.create_commit(
         repo_id, repo_type="model", operations=ops, commit_message=f"{tag}: {card.version}"
     )
-    if tag in tags:
+    if prev_oid:
         api.delete_tag(repo_id, tag=tag, repo_type="model")
-    api.create_tag(repo_id, tag=tag, revision=info.oid, repo_type="model")
+        try:
+            api.create_tag(repo_id, tag=tag, revision=info.oid, repo_type="model")
+        except Exception:
+            api.create_tag(repo_id, tag=tag, revision=prev_oid, repo_type="model")
+            raise
+    else:
+        api.create_tag(repo_id, tag=tag, revision=info.oid, repo_type="model")
     return info.oid
+
+
+def verify_card(
+    source: str,
+    *,
+    max_mae_ratio_vs_rte: float = 1.0,
+    coverage_band: tuple[float, float] = (0.87, 0.93),
+) -> dict:
+    """Validate a candidate model card (schema, weights, backtest gates, and smoke replays)."""
+    card = load_card(source, load_weights=True)
+    errors: list[str] = []
+    checks: dict[str, object] = {"version": card.version}
+
+    bt = card.backtest or {}
+    cov = bt.get("coverage90")
+    if cov is None:
+        errors.append("backtest missing coverage90")
+    elif not (coverage_band[0] <= float(cov) <= coverage_band[1]):
+        errors.append(f"coverage90 {cov:.3f} outside {coverage_band}")
+    checks["coverage90"] = cov
+
+    if isinstance(card, GbmCard):
+        checks["kind"] = "lgbm"
+        mae = bt.get("mae_mw")
+        rte_mae = bt.get("rte_d1_mae_mw")
+        if mae is None or not rte_mae:
+            errors.append("backtest missing mae_mw or rte_d1_mae_mw")
+        else:
+            ratio = float(mae) / float(rte_mae)
+            checks["mae_ratio_vs_rte"] = round(ratio, 4)
+            if ratio > max_mae_ratio_vs_rte:
+                errors.append(f"MAE ratio vs RTE {ratio:.3f} > {max_mae_ratio_vs_rte}")
+        for rel in card.booster_files():
+            if not (Path(card.root) / rel).is_file():
+                errors.append(f"missing booster file: {rel}")
+        proj = np.asarray(card.projection, dtype=float)
+        expected_shape = (len(card.regions) - 1, len(card.regions))
+        if proj.shape != expected_shape:
+            errors.append(f"projection shape {proj.shape} != {expected_shape}")
+        missing_cqr = [r for r in card.regions if r not in card.cqr]
+        if missing_cqr:
+            errors.append(f"missing CQR regions: {missing_cqr}")
+        if not errors:
+            forecaster = card.forecaster()
+            for q, booster in forecaster.boosters.items():
+                if list(booster.feature_name()) != list(card.features):
+                    errors.append(f"booster q{round(q * 100):02d} features mismatch card.features")
+        if not errors:
+            from gridcast.eval.golden import replay_gbm_smoke
+
+            replays = replay_gbm_smoke(card)
+            checks["smoke_replays"] = {r.key: r.passed for r in replays}
+            for r in replays:
+                if not r.passed:
+                    errors.append(f"smoke replay {r.key} failed: {r.reasons}")
+    else:
+        checks["kind"] = "mstl"
+
+    return {"version": card.version, "passed": not errors, "checks": checks, "errors": errors}
 
 
 def card_version(source: str) -> str:
@@ -265,11 +335,12 @@ def card_version(source: str) -> str:
     return json.loads(Path(source).read_text())["version"]
 
 
-def load_card(source: str, reference: bool = False):
+def load_card(source: str, reference: bool = False, *, load_weights: bool = True):
     """A ``ModelCard`` or ``GbmCard`` from a model.json path or ``hf:<repo>[@<rev>]``.
 
-    For a LightGBM card the booster files are downloaded next to model.json, and the drift
-    reference too when ``reference`` (7 MB the daily issuer does not need).
+    For a LightGBM card, ``load_weights=True`` also downloads the booster files next to
+    model.json (and the drift reference when ``reference=True``); pass ``load_weights=False``
+    for metadata-only callers (e.g. serving API).
     """
     if source.startswith("hf:"):
         from huggingface_hub import hf_hub_download, snapshot_download
@@ -278,7 +349,7 @@ def load_card(source: str, reference: bool = False):
         rev = rev or PRODUCTION_TAG
         path = Path(hf_hub_download(repo, "model.json", repo_type="model", revision=rev))
         text = path.read_text()
-        if json.loads(text).get("kind") == "lgbm":
+        if load_weights and json.loads(text).get("kind") == "lgbm":
             root = snapshot_download(
                 repo,
                 repo_type="model",
@@ -289,4 +360,4 @@ def load_card(source: str, reference: bool = False):
             return card_from_json(text, root=root)
         return card_from_json(text)
     path = Path(source)
-    return card_from_json(path.read_text(), root=str(path.parent))
+    return card_from_json(path.read_text(), root=str(path.parent) if load_weights else "")

@@ -85,12 +85,122 @@ def test_snapshot_paths_before_t0_newest_first():
     assert got == [paths[0], paths[2]]
 
 
+def _synthetic_load_and_temp(start: str, end: str, drop_autumn_dst_first_pass: bool = True):
+    ts = pd.date_range(start, end, freq="30min", tz="UTC")
+    if drop_autumn_dst_first_pass:
+        # eCO2mix omits 00:00 and 00:30 UTC on autumn DST day (2026-10-25).
+        omit = pd.to_datetime(["2026-10-25 00:00", "2026-10-25 00:30"], utc=True)
+        ts = ts[~ts.isin(omit)]
+    paris = ts.tz_convert(L.PARIS)
+    # Encode local Paris hour + minute so any 1 h phase shift is caught immediately.
+    val = (paris.hour * 100.0 + paris.minute) + 1000.0
+    load = pd.DataFrame({"region_code": "FR", "ts_utc": ts, "consumption_mw": val})
+    temp_obs = pd.DataFrame({"region_code": "FR", "ts_utc": ts, "value": paris.hour + 0.5})
+    temp_fc = temp_obs.copy()
+    return load, temp_obs, temp_fc
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        date(2026, 10, 27),  # autumn DST + 2d
+        date(2026, 11, 1),  # autumn DST + 7d
+        date(2026, 11, 8),  # autumn DST + 14d
+    ],
+)
+def test_autumn_dst_lags_have_no_nan_and_align_paris_wall_clock(target):
+    load, temp_obs, temp_fc = _synthetic_load_and_temp("2026-10-05", "2026-11-10")
+    rows = L.mart_rows(load, temp_obs, temp_fc, target, regions=["FR"])
+    feats = F.build_features(rows, "fc")
+    tgt = rows["paris_date"] == pd.Timestamp(target)
+    r_tgt = rows[tgt].reset_index(drop=True)
+    f_tgt = feats[tgt].reset_index(drop=True)
+
+    for col in ("lag_48h_mw", "lag_168h_mw", "lag_336h_mw"):
+        assert not r_tgt[col].isna().any(), f"{col} has NaN on {target}"
+    assert not f_tgt["temp_lag_168h"].isna().any(), f"temp_lag_168h has NaN on {target}"
+
+    # 02:00 and 08:00 Paris must match 02:00 and 08:00 Paris from 2/7/14 days ago (not shifted 1 h).
+    slot_0200 = r_tgt["slot_of_day"] == 4
+    slot_0800 = r_tgt["slot_of_day"] == 16
+    assert r_tgt.loc[slot_0200, "lag_48h_mw"].iloc[0] == pytest.approx(1200.0)
+    assert r_tgt.loc[slot_0800, "lag_168h_mw"].iloc[0] == pytest.approx(1800.0)
+    assert f_tgt.loc[slot_0800, "temp_lag_168h"].iloc[0] == pytest.approx(8.5)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        date(2026, 3, 31),  # spring DST + 2d
+        date(2026, 4, 5),  # spring DST + 7d
+        date(2026, 4, 12),  # spring DST + 14d
+    ],
+)
+def test_spring_dst_lags_align_paris_wall_clock_with_02xx_fallback(target):
+    load, temp_obs, temp_fc = _synthetic_load_and_temp("2026-03-10", "2026-04-14", False)
+    rows = L.mart_rows(load, temp_obs, temp_fc, target, regions=["FR"])
+    feats = F.build_features(rows, "fc")
+    tgt = rows["paris_date"] == pd.Timestamp(target)
+    r_tgt = rows[tgt].reset_index(drop=True)
+    f_tgt = feats[tgt].reset_index(drop=True)
+
+    for col in ("lag_48h_mw", "lag_168h_mw", "lag_336h_mw"):
+        assert not r_tgt[col].isna().any(), f"{col} has NaN on {target}"
+    assert not f_tgt["temp_lag_168h"].isna().any()
+    # Morning ramp at 08:00 Paris stays at 08:00 Paris (1800.0), not shifted to 07:00 or 09:00.
+    slot_0800 = r_tgt["slot_of_day"] == 16
+    assert r_tgt.loc[slot_0800, "lag_48h_mw"].iloc[0] == pytest.approx(1800.0)
+    assert r_tgt.loc[slot_0800, "lag_168h_mw"].iloc[0] == pytest.approx(1800.0)
+
+
+def test_isolated_one_slot_gap_interpolates_from_local_neighbors():
+    load, temp_obs, temp_fc = _synthetic_load_and_temp("2026-11-01", "2026-11-20", False)
+    # Drop 2026-11-16 17:00 UTC (18:00 Paris) -> impacts 2026-11-18 18:00 Paris lag_48h.
+    gap_ts = pd.Timestamp("2026-11-16 17:00", tz="UTC")
+    load = load[load["ts_utc"] != gap_ts].reset_index(drop=True)
+    rows = L.mart_rows(load, temp_obs, temp_fc, date(2026, 11, 18), regions=["FR"])
+    tgt = rows[rows["paris_date"] == pd.Timestamp("2026-11-18")]
+    # Neighbors are 17:30 Paris (2730.0) and 18:30 Paris (2830.0) -> mean 2780.0.
+    slot_1800 = tgt["slot_of_day"] == 36
+    assert tgt.loc[slot_1800, "lag_48h_mw"].iloc[0] == pytest.approx(2780.0)
+
+
+def test_weather_grid_applies_physical_bounds_and_d1_morning_load():
+    st = stations()
+    ts = pd.to_datetime(["2026-12-10 10:00", "2026-12-10 11:00"], utc=True)
+    hourly = pd.DataFrame(
+        {
+            "station_id": [st["station_id"].iloc[0], st["station_id"].iloc[0]],
+            "ts_utc": ts,
+            "temp_c": [12.0, 999.0],  # 999 C must be nulled
+            "wind_ms": [5.0, -3.0],  # -3 m/s must be nulled
+        }
+    )
+    gt = L.weather_grid(hourly, st, "temp_c")
+    gw = L.weather_grid(hourly, st, "wind_ms")
+    assert gt["value"].tolist() == [12.0]
+    assert gw["value"].tolist() == [5.0]
+
+    load, temp_obs, temp_fc = _synthetic_load_and_temp("2026-12-01", "2026-12-12", False)
+    rows = L.mart_rows(load, temp_obs, temp_fc, date(2026, 12, 11), regions=["FR"])
+    tgt = rows[rows["paris_date"] == pd.Timestamp("2026-12-11")]
+    # Mean of 00:00..11:30 Paris encoded values (1000 + hour*100 + min).
+    assert np.isfinite(tgt["load_d1_morning_mw"]).all()
+
+
 @pytest.mark.warehouse
 @pytest.mark.parametrize(
     "target",
-    # winter weekday, autumn DST, 14 July (full warehouse); DST + ordinary day (CI slice)
-    [date(2025, 1, 15), date(2025, 10, 26), date(2026, 7, 14), date(2026, 10, 25),
-     date(2026, 11, 26)],
+    # winter weekday, autumn DST, 14 July (full warehouse); DST +2d/+7d + ordinary day (CI slice)
+    [
+        date(2025, 1, 15),
+        date(2025, 10, 26),
+        date(2026, 7, 14),
+        date(2026, 10, 25),
+        date(2026, 10, 27),
+        date(2026, 11, 1),
+        date(2026, 11, 26),
+    ],
 )  # fmt: skip
 def test_rebuilt_rows_match_the_dbt_mart(target):
     import psycopg
@@ -111,9 +221,9 @@ def test_rebuilt_rows_match_the_dbt_mart(target):
         ["region_code", "ts_utc", "consumption_mw"],
     )
     obs = query(
-        "select station_id, ts_utc, temp_c from staging.stg_meteofrance__hourly_obs "
+        "select station_id, ts_utc, temp_c, wind_ms from staging.stg_meteofrance__hourly_obs "
         "where ts_utc >= %(lo)s and ts_utc < %(hi)s",
-        ["station_id", "ts_utc", "temp_c"],
+        ["station_id", "ts_utc", "temp_c", "wind_ms"],
     )
     mart = F.load_mart(pg.dsn_from_env(), start=str(lo.date()))
     mart = mart[mart["paris_date"] <= pd.Timestamp(target)]
@@ -127,16 +237,27 @@ def test_rebuilt_rows_match_the_dbt_mart(target):
         df["ts_utc"] = pd.to_datetime(df["ts_utc"], utc=True).astype("datetime64[us, UTC]")
     load["consumption_mw"] = load["consumption_mw"].astype(float)
     obs["temp_c"] = obs["temp_c"].astype(float)
+    obs["wind_ms"] = obs["wind_ms"].astype(float)
     fc = mart[["region_code", "ts_utc", "temp_fc_c"]].rename(columns={"temp_fc_c": "value"})
+    wind_fc = mart[["region_code", "ts_utc", "wind_fc_ms"]].rename(columns={"wind_fc_ms": "value"})
     regions = [r for r in F.REGIONS if r in set(mart["region_code"])]  # CI slice: 3 series
-    rows = L.mart_rows(load, L.weather_grid(obs, stations()), fc, target, regions)
+    rows = L.mart_rows(
+        load,
+        L.weather_grid(obs, stations()),
+        fc,
+        target,
+        regions,
+        wind_obs=L.weather_grid(obs, stations(), "wind_ms"),
+        wind_fc=wind_fc,
+    )
 
     key = ["region_code", "ts_utc"]
     want = mart[mart["paris_date"] == pd.Timestamp(target)].set_index(key).sort_index()
     got = rows[rows["paris_date"] == pd.Timestamp(target)].set_index(key).sort_index()
     assert got.index.equals(want.index)
     for col in ["slot_of_day", "iso_dow", "lag_48h_mw", "lag_168h_mw", "lag_336h_mw",
-                "mean_d9_to_d2_mw", "temp_obs_c"]:  # fmt: skip
+                "mean_d9_to_d2_mw", "load_d1_morning_mw", "temp_obs_c", "wind_obs_ms",
+                "wind_fc_ms"]:  # fmt: skip
         np.testing.assert_allclose(
             got[col].astype(float), want[col].astype(float), rtol=1e-9, atol=1e-6, err_msg=col
         )

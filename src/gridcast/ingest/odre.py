@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -39,6 +39,10 @@ class OdreError(RuntimeError):
     pass
 
 
+class OdreClientError(OdreError):
+    """Non-retryable 4xx HTTP response from ODRE (except 429)."""
+
+
 class QuotaExceeded(OdreError):
     pass
 
@@ -61,7 +65,8 @@ def since_filter(start_utc: datetime) -> str:
     """ODSQL ``where`` clause selecting rows at or after ``start_utc`` (tz-aware)."""
     if start_utc.tzinfo is None:
         raise ValueError("start_utc must be timezone-aware")
-    return f"date_heure >= date'{start_utc.strftime('%Y-%m-%dT%H:%M:%SZ')}'"
+    utc = start_utc.astimezone(UTC)
+    return f"date_heure >= date'{utc.strftime('%Y-%m-%dT%H:%M:%SZ')}'"
 
 
 class OdreClient:
@@ -76,9 +81,20 @@ class OdreClient:
         self.base_url = base_url.rstrip("/")
         self.retries = retries
         self.backoff_s = backoff_s
+        self._owns_http = http is None
         self._http = http or httpx.Client(
             timeout=timeout, follow_redirects=True, headers={"User-Agent": "gridcast/0.1"}
         )
+
+    def close(self) -> None:
+        if self._owns_http:
+            self._http.close()
+
+    def __enter__(self) -> OdreClient:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
 
     def _export_url(self, dataset_id: str) -> str:
         return f"{self.base_url}/{dataset_id}/exports/parquet"
@@ -95,7 +111,7 @@ class OdreClient:
                         raise OdreError(f"{dataset_id}: HTTP {r.status_code}")
                     if r.status_code != 200:
                         body = r.read()[:500]
-                        raise OdreError(f"{dataset_id}: HTTP {r.status_code}: {body!r}")
+                        raise OdreClientError(f"{dataset_id}: HTTP {r.status_code}: {body!r}")
                     quota = QuotaInfo.from_headers(r.headers)
                     if dest is None:
                         return r.read(), quota
@@ -106,7 +122,7 @@ class OdreClient:
                             fh.write(chunk)
                     tmp.replace(dest)
                     return dest, quota
-            except QuotaExceeded:
+            except (QuotaExceeded, OdreClientError):
                 raise
             except (httpx.TransportError, OdreError) as exc:
                 last_exc = exc

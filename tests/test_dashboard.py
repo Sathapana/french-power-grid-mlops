@@ -109,6 +109,8 @@ def test_page_renders(store, monkeypatch):
     at = testing.AppTest.from_file(str(app), default_timeout=60).run()
     assert not at.exception, at.exception
     assert any("France" in h.value for h in at.subheader)
+    assert any("production model." in c.value for c in at.caption)
+    assert not any("Chart(" in c.value for c in at.caption)
     assert len(at.dataframe) >= 1  # live scores
 
 
@@ -247,6 +249,7 @@ def test_backtest_publish_load_and_page(tmp_path, monkeypatch):
 
 
 def test_app_forgets_gridcast_after_a_pull(tmp_path, monkeypatch):
+    pytest.importorskip("streamlit")
     import importlib.util
     import sys
     import time
@@ -272,3 +275,46 @@ def test_app_forgets_gridcast_after_a_pull(tmp_path, monkeypatch):
     import gridcast.dashboard as fresh  # noqa: E402
 
     assert fresh is not dashboard
+
+
+def test_live_view_does_not_shadow_band_version():
+    import ast
+
+    src = (Path(__file__).resolve().parents[1] / "app" / "views" / "live.py").read_text(
+        encoding="utf-8"
+    )
+    tree = ast.parse(src)
+    band_assigns = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "band" for t in node.targets)
+    ]
+    assert len(band_assigns) == 1, "band should only be assigned once (from D.band_version)"
+
+
+def test_backtest_view_filters_france_by_exact_region_token():
+    src = (Path(__file__).resolve().parents[1] / "app" / "views" / "backtest.py").read_text(
+        encoding="utf-8"
+    )
+    assert ".str.contains(D.REGION_NAMES[region])" not in src
+
+    incidents = pd.DataFrame(
+        {
+            "regions": [
+                "Île-de-France",
+                "Hauts-de-France",
+                "Bretagne, Île-de-France",
+                "France",
+                "France, Bretagne",
+                None,
+            ]
+        }
+    )
+    target_name = D.REGION_NAMES["FR"]
+    mask = (
+        incidents["regions"]
+        .fillna("")
+        .map(lambda s: target_name in [p.strip() for p in s.split(",")])
+    )
+    assert incidents.loc[mask, "regions"].tolist() == ["France", "France, Bretagne"]

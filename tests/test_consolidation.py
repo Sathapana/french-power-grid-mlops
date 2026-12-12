@@ -77,3 +77,29 @@ def test_due_months_and_the_monthly_run(store, monkeypatch):
     assert out["months"][0]["matched_slots"] == 1440
     assert read_parquet(s, "consolidated/national_cons_def/month=2026-09.parquet") is not None
     assert C.due_months(s, until) == ["2026-10"]
+
+
+def test_next_month_first_day_alerts_not_vanished(store):
+    s, cons = store
+    next_day = pd.Timestamp("2026-10-01")
+    next_alert = pd.DataFrame(
+        [
+            {
+                "alert_id": "a_oct1",
+                "incident_id": "load-20261001T0800Z",
+                "kind": "load",
+                "region_code": "FR",
+                "target_date": next_day,
+                "ts_utc": pd.Timestamp("2026-10-01 08:00", tz="UTC"),
+                "model_version": "prod",
+            }
+        ]
+    )
+    s.commit({"alerts/date=2026-10-01/x.parquet": to_parquet_bytes(next_alert)}, "oct1 alert")
+    r = C.reconcile_month(s, MONTH, [cons])
+    assert r["alerts"]["load_alerts"] == 1
+    assert all(v["alert_id"] != "a_oct1" for v in r["alerts"]["vanished"])
+
+    # Direct alert_report call with [start, end) also excludes out-of-month alerts.
+    rep = C.alert_report(next_alert, pd.DataFrame(), cons, start=START, end=END)
+    assert rep == {"load_alerts": 0, "kept": 0, "vanished": []}

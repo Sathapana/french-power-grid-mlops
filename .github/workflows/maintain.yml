@@ -1,0 +1,40 @@
+name: maintain
+
+# Weekly archive compaction for older hourly revision fragments (revisions/*).
+# Never touches weather/openmeteo_live/ (stamped by fetch time).
+on:
+  schedule:
+    - cron: "30 3 * * 0"
+  workflow_dispatch:
+    inputs:
+      older_than_days:
+        description: "Compact partitions older than N days"
+        default: "7"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: maintain
+  cancel-in-progress: false
+
+jobs:
+  compact:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked --no-default-groups
+      - name: compact older revision fragments
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GRIDCAST_STORE: ${{ vars.GRIDCAST_STORE }}
+          OLDER_THAN_DAYS: ${{ inputs.older_than_days || '7' }}
+        run: |
+          set -o pipefail
+          test -n "$HF_TOKEN" || { echo "::error::HF_TOKEN secret is not set"; exit 1; }
+          test -n "$GRIDCAST_STORE" || { echo "::error::GRIDCAST_STORE variable is not set"; exit 1; }
+          uv run gridcast compact-archive --older-than-days "$OLDER_THAN_DAYS" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -108,3 +108,67 @@ def test_station_seed_covers_the_12_regions_once():
     assert st["region_code"].is_unique
     assert st["station_id"].str.fullmatch(r"\d{8}").all()
     assert st["station_id"].str[:2].tolist() == st["department"].str.zfill(2).tolist()
+
+
+def test_get_json_and_fetch_observations_retry_on_transient_errors(monkeypatch):
+    monkeypatch.setattr("gridcast.ingest.weather.time.sleep", lambda _: None)
+    st = weather.stations().head(1)
+    dept = st["department"].iloc[0]
+    sid = st["station_id"].iloc[0]
+    gz_bytes = _mf_gz([f"{sid};STATION;48.8;2.3;75;2025010100;0.0;1;2.0;1;5.0;1;80;1"]).getvalue()
+
+    calls = {"meta": 0, "file": 0}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if "data.gouv.fr" in str(req.url):
+            calls["meta"] += 1
+            if calls["meta"] == 1:
+                return httpx.Response(503)
+            return httpx.Response(
+                200,
+                json={
+                    "resources": [
+                        {
+                            "title": f"HOR_departement_{dept}_periode_2025-2026",
+                            "url": "https://mf.test/file.csv.gz",
+                        }
+                    ]
+                },
+            )
+        calls["file"] += 1
+        if calls["file"] == 1:
+            raise httpx.ConnectError("transient", request=req)
+        return httpx.Response(200, content=gz_bytes)
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    df = weather.fetch_observations(date(2025, 1, 1), date(2025, 1, 1), http=http, st=st)
+    assert calls["meta"] == 2 and calls["file"] == 2
+    assert len(df) == 1 and df["temp_c"].iloc[0] == 5.0
+
+
+def test_weather_empty_frames_preserve_schema():
+    empty_prev = weather.fetch_previous_runs(date(2023, 1, 1), date(2023, 12, 31))
+    assert empty_prev.empty and "ts_utc" in empty_prev.columns
+
+    st = weather.stations().head(1)
+    dept = st["department"].iloc[0]
+    gz_empty = _mf_gz(["99999999;OTHER;48.8;2.3;75;2025010100;0.0;1;2.0;1;5.0;1;80;1"]).getvalue()
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if "data.gouv.fr" in str(req.url):
+            return httpx.Response(
+                200,
+                json={
+                    "resources": [
+                        {
+                            "title": f"HOR_departement_{dept}_periode_2025-2026",
+                            "url": "https://mf.test/empty.csv.gz",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(200, content=gz_empty)
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    empty_obs = weather.fetch_observations(date(2025, 1, 1), date(2025, 1, 1), http=http, st=st)
+    assert empty_obs.empty and list(empty_obs.columns) == weather.OBS_COLUMNS

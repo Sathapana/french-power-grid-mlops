@@ -9,9 +9,18 @@
 {% set n_years = var('calendar_band_years') %}
 
 with obs as (
-    select region_code, year, month, day_type, slot_of_day, consumption_mw
-    from {{ ref('mart_grid_features') }}
-    where consumption_mw is not null
+    select
+        g.region_code,
+        cal.year,
+        cal.month,
+        cal.day_type,
+        (extract(hour from g.ts_paris) * 2 + floor(extract(minute from g.ts_paris) / 30))::int
+                                                                    as slot_of_day,
+        g.consumption_mw
+    from {{ ref('int_grid_latest') }} as g
+    inner join {{ ref('stg_reference__calendar') }} as cal
+        on cal.paris_date = g.paris_date
+    where g.consumption_mw is not null
 ),
 
 targets as (

@@ -19,6 +19,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 concurrency:
   group: issue
@@ -78,3 +79,17 @@ jobs:
           args=(--store "$GRIDCAST_STORE" --model "hf:$GRIDCAST_MODEL_REPO@challenger")
           if [ -n "$TARGET_DATE" ]; then args+=(--target-date "$TARGET_DATE"); fi
           uv run gridcast issue "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: open ops-alert issue on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create ops-alert --color B60205 --description "Automated workflow failure alert" 2>/dev/null || true
+          existing=$(gh issue list --label ops-alert --state open --json number --jq '.[0].number // empty')
+          body="Daily \`issue.yml\` workflow failed: $RUN_URL"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "[ops-alert] Daily forecast issuance failed" --label ops-alert --body "$body"
+          fi

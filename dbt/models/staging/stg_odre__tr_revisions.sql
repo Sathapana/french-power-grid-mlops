@@ -9,6 +9,7 @@ with unioned as (
         region_code,
         ts_utc,
         ingested_at_utc,
+        loaded_at_utc,
         {{ canonical_measures('national') }}
     from {{ source('odre', 'odre_national_tr_revisions') }}
     where {{ is_half_hour('ts_utc') }}
@@ -19,6 +20,7 @@ with unioned as (
         region_code,
         ts_utc,
         ingested_at_utc,
+        loaded_at_utc,
         {{ canonical_measures('regional') }}
     from {{ source('odre', 'odre_regional_tr_revisions') }}
     where {{ is_half_hour('ts_utc') }}
@@ -29,6 +31,7 @@ select
     ts_utc,
     'tr'::text                                                      as source_vintage,
     ingested_at_utc                                                 as known_from_utc,
+    loaded_at_utc,
     consumption_mw,
     consumption_sentinel,
     rte_forecast_d1_mw,

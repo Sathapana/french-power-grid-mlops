@@ -194,7 +194,12 @@ else:
         "that day above, in the region hit hardest."
     )
     if st.toggle(f"Only incidents in {D.REGION_NAMES[region]}", value=False):
-        incidents = incidents[incidents["regions"].str.contains(D.REGION_NAMES[region])]
+        target_name = D.REGION_NAMES[region]
+        incidents = incidents[
+            incidents["regions"]
+            .fillna("")
+            .map(lambda s: target_name in [p.strip() for p in s.split(",")])
+        ]
     view = incidents.reset_index(drop=True)
 
     def jump() -> None:

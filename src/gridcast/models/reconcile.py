@@ -42,30 +42,33 @@ def shrunk_covariance(resid: np.ndarray) -> np.ndarray:
     n = resid.shape[0]
     x = resid - resid.mean(axis=0)
     cov = x.T @ x / (n - 1)
-    sd = np.sqrt(np.diag(cov))
+    var = np.maximum(np.diag(cov), 1e-12)
+    sd = np.sqrt(var)
+    if np.any(np.diag(cov) <= 0):
+        return np.diag(var)
     z = x / sd
     corr = z.T @ z / (n - 1)
     # Variance of each sample correlation, from the products of standardized errors.
     w = np.einsum("ki,kj->kij", z, z)
     var_corr = n / (n - 1) ** 3 * ((w - w.mean(axis=0)) ** 2).sum(axis=0)
     off = ~np.eye(cov.shape[0], dtype=bool)
-    lam = var_corr[off].sum() / (corr[off] ** 2).sum()
-    lam = float(np.clip(lam, 0.0, 1.0))
+    denom = float((corr[off] ** 2).sum())
+    lam = float(np.clip(var_corr[off].sum() / denom, 0.0, 1.0)) if denom > 0 else 1.0
     shrunk = corr * (1 - lam)
     np.fill_diagonal(shrunk, 1.0)
     return shrunk * np.outer(sd, sd)
 
 
 def projection(W: np.ndarray, S: np.ndarray) -> np.ndarray:
-    Wi = np.linalg.inv(W)
-    return np.linalg.solve(S.T @ Wi @ S, S.T @ Wi)
+    WiS = np.linalg.solve(W, S)
+    return np.linalg.solve(S.T @ WiS, WiS.T)
 
 
 def weight_matrix(resid: np.ndarray, method: str) -> np.ndarray:
     if method == "ols":
         return np.eye(resid.shape[1])
     if method == "wls":
-        return np.diag(resid.var(axis=0, ddof=1))
+        return np.diag(np.maximum(resid.var(axis=0, ddof=1), 1e-12))
     if method == "mint":
         return shrunk_covariance(resid)
     raise ValueError(f"unknown reconciliation method {method!r}")
@@ -118,9 +121,9 @@ def rolling_reconcile(
     long = _long(rec)
     out = points.merge(long, on=["ts_utc", "region_code"], how="inner")
     shift = out["q50_rec"] - out["q50"]
-    out["q05"] += shift
-    out["q95"] += shift
-    out["q50"] = out["q50_rec"]
+    out["q50"] = np.maximum(0.0, out["q50_rec"])
+    out["q05"] = np.clip(out["q05"] + shift, 0.0, out["q50"])
+    out["q95"] = np.maximum(out["q95"] + shift, out["q50"])
     return out.drop(columns="q50_rec")
 
 
@@ -140,9 +143,9 @@ def reconcile_frame(points: pd.DataFrame, P: np.ndarray, bottom: list[str]) -> p
     long = _long(rec)
     out = points.merge(long, on=["ts_utc", "region_code"], how="left")
     shift = out["q50_rec"] - out["q50"]
-    out["q05"] += shift
-    out["q95"] += shift
-    out["q50"] = out["q50_rec"]
+    out["q50"] = np.maximum(0.0, out["q50_rec"])
+    out["q05"] = np.clip(out["q05"] + shift, 0.0, out["q50"])
+    out["q95"] = np.maximum(out["q95"] + shift, out["q50"])
     return out.drop(columns="q50_rec")
 
 

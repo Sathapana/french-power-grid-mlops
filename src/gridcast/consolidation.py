@@ -121,8 +121,19 @@ def score_report(fc: pd.DataFrame, vint: pd.DataFrame, cons: pd.DataFrame) -> li
     return rows
 
 
-def alert_report(recorded: pd.DataFrame, fc: pd.DataFrame, cons: pd.DataFrame) -> dict:
+def alert_report(
+    recorded: pd.DataFrame,
+    fc: pd.DataFrame,
+    cons: pd.DataFrame,
+    start: pd.Timestamp | None = None,
+    end: pd.Timestamp | None = None,
+) -> dict:
     """Recorded load alerts that the rule still raises when actuals are consolidated."""
+    if len(recorded):
+        if start is not None:
+            recorded = recorded[recorded["ts_utc"] >= start]
+        if end is not None:
+            recorded = recorded[recorded["ts_utc"] < end]
     load = recorded[recorded["kind"] == "load"] if len(recorded) else recorded
     if load.empty:
         return {"load_alerts": 0, "kept": 0, "vanished": []}
@@ -187,12 +198,18 @@ def reconcile_month(
         "matched_slots": len(vint.merge(cons, on=["region_code", "ts_utc"])),
         "revisions": revision_report(vint, cons),
         "scores": score_report(fc, vint, cons) if len(fc) else [],
-        "alerts": alert_report(recorded, fc, cons) if len(fc) else {"load_alerts": 0},
+        "alerts": (
+            alert_report(recorded, fc, cons, start=start, end=end)
+            if len(fc)
+            else {"load_alerts": 0}
+        ),
     }
 
 
 def read_parquet_trees_month(store: Store, start, end) -> pd.DataFrame:
-    days = pd.date_range(start.tz_convert(PARIS).date(), end.tz_convert(PARIS).date())
+    days = pd.date_range(
+        start.tz_convert(PARIS).date(), end.tz_convert(PARIS).date(), inclusive="left"
+    )
     return read_parquet_trees(store, [f"alerts/date={d:%Y-%m-%d}/" for d in days])
 
 

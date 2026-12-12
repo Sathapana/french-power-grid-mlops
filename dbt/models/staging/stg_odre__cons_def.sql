@@ -13,6 +13,7 @@ with unioned as (
         region_code,
         ts_utc,
         nature,
+        loaded_at_utc,
         {{ canonical_measures('national') }}
     from {{ source('odre', 'odre_national_cons_def') }}
     where {{ is_half_hour('ts_utc') }}
@@ -23,6 +24,7 @@ with unioned as (
         region_code,
         ts_utc,
         nature,
+        loaded_at_utc,
         {{ canonical_measures('regional') }}
     from {{ source('odre', 'odre_regional_cons_def') }}
     where {{ is_half_hour('ts_utc') }}
@@ -37,6 +39,7 @@ select
     end                                                             as source_vintage,
     (date_trunc('month', {{ to_paris('ts_utc') }}) + interval '{{ lag_months }} months')
         at time zone 'Europe/Paris'                                 as known_from_utc,
+    loaded_at_utc,
     consumption_mw,
     consumption_sentinel,
     rte_forecast_d1_mw,

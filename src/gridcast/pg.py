@@ -72,6 +72,12 @@ def _ensure_table(cur: psycopg.Cursor, table: str, df: pd.DataFrame, pk: list[st
                     ident, sql.Identifier(c), sql.SQL(_pg_type(c))
                 )
             )
+    if "ingested_at_utc" in pk:
+        cur.execute(
+            sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (ingested_at_utc)").format(
+                sql.Identifier(f"{table}_ingested_idx"), ident
+            )
+        )
 
 
 def _copy(cur: psycopg.Cursor, target: sql.Composable, df: pd.DataFrame) -> None:
@@ -132,6 +138,7 @@ def load_upsert(dsn: str, table: str, df: pd.DataFrame, pk: list[str]) -> int:
         return _TYPES.get(c, "double precision")
 
     cols = list(df.columns)
+    df = df.drop_duplicates(subset=pk, keep="last")
     with psycopg.connect(dsn) as conn, conn.cursor() as cur:
         cur.execute("CREATE SCHEMA IF NOT EXISTS raw")
         cur.execute(
@@ -151,6 +158,19 @@ def load_upsert(dsn: str, table: str, df: pd.DataFrame, pk: list[str]) -> int:
                 sql.SQL(", ").join(map(sql.Identifier, pk)),
             )
         )
+        cur.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema = 'raw' AND table_name = %s",
+            (table,),
+        )
+        existing = {r[0] for r in cur.fetchall()}
+        for c in cols:
+            if c not in existing:
+                cur.execute(
+                    sql.SQL("ALTER TABLE {} ADD COLUMN {} {}").format(
+                        ident, sql.Identifier(c), sql.SQL(typ(c))
+                    )
+                )
         cur.execute(
             sql.SQL(
                 "CREATE TEMP TABLE _incoming (LIKE {} INCLUDING DEFAULTS) ON COMMIT DROP"

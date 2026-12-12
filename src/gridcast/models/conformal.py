@@ -41,7 +41,7 @@ class CQR:
 
     def apply(self, q05, q50, q95) -> tuple[np.ndarray, np.ndarray]:
         q05, q50, q95 = (np.asarray(x, dtype=float) for x in (q05, q50, q95))
-        lo = np.minimum(q05 - self.c_lo * q50, q50)
+        lo = np.maximum(0.0, np.minimum(q05 - self.c_lo * q50, q50))
         hi = np.maximum(q95 + self.c_hi * q50, q50)
         return lo, hi
 
@@ -166,7 +166,7 @@ def tracking_offsets(
 def apply_offsets(q05, q50, q95, offset_lo: float, offset_hi: float):
     q05, q50, q95 = (np.asarray(x, dtype=float) for x in (q05, q50, q95))
     return (
-        np.minimum(q05 - offset_lo * q50, q50),
+        np.maximum(0.0, np.minimum(q05 - offset_lo * q50, q50)),
         np.maximum(q95 + offset_hi * q50, q50),
     )
 

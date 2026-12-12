@@ -81,7 +81,7 @@ def make_card(root) -> GbmCard:
         projection=bottom_up.tolist(),
         cqr={r: [0.01, 0.01, 2000] for r in F.REGIONS},
         calib_window="fixture",
-        backtest={"id": "fixture"},
+        backtest={"id": "fixture", "coverage90": 0.90, "mae_mw": 1100.0, "rte_d1_mae_mw": 1300.0},
         created_at_utc="2026-12-09T00:00:00+00:00",
         root=str(root),
     )
@@ -215,3 +215,194 @@ def test_band_tracking_widens_the_side_that_missed(store, card):
     np.testing.assert_allclose(b["q95"], a["q95"] + 0.019 * a["q50"], rtol=1e-9)
     np.testing.assert_allclose(b["q05"], np.minimum(a["q05"] + 0.001 * a["q50"], a["q50"]))
     np.testing.assert_allclose(b["q50"], a["q50"])
+
+
+@pytest.mark.parametrize("target", [date(2026, 10, 27), date(2026, 11, 1)])
+def test_issues_on_autumn_dst_plus_2d_and_7d(tmp_path, card, target):
+    t0 = (
+        pd.Timestamp(target - pd.Timedelta(days=1), tz="Europe/Paris")
+        .replace(hour=12)
+        .tz_convert("UTC")
+    )
+    now = t0 + pd.Timedelta(minutes=30)
+    idx = pd.date_range(pd.Timestamp("2026-10-05", tz="UTC"), now, freq="15min")
+    # eCO2mix omits 00:00..00:45 UTC on autumn DST day (2026-10-25).
+    omit = pd.date_range("2026-10-25 00:00", "2026-10-25 00:45", freq="15min", tz="UTC")
+    idx = idx[~idx.isin(omit)]
+    local = idx.tz_convert("Europe/Paris")
+    shape = 1.0 + 0.15 * np.sin((local.hour + local.minute / 60 - 8) / 24 * 2 * np.pi)
+    reg = pd.concat(
+        [
+            pd.DataFrame(
+                {
+                    "region_code": r,
+                    "ts_utc": idx,
+                    "consommation": ((2000.0 + k * 200) * shape).round(),
+                    "ingested_at_utc": idx + pd.Timedelta("20min"),
+                }
+            )
+            for k, r in enumerate(F.REGIONS[1:])
+        ],
+        ignore_index=True,
+    )
+    nat = reg.groupby(["ts_utc", "ingested_at_utc"], as_index=False)["consommation"].sum()
+    nat = nat.assign(region_code="FR")
+    snap_path = f"weather/openmeteo_live/date={t0:%Y-%m-%d}/{t0:%Y%m%dT%H%M%SZ}.parquet"
+    s = LocalStore(tmp_path / "dst_archive")
+    s.commit(
+        {
+            "revisions/national_tr/date=a/r.parquet": to_parquet_bytes(nat),
+            "revisions/regional_tr/date=a/r.parquet": to_parquet_bytes(reg),
+            snap_path: to_parquet_bytes(hourly_temps(str(t0.date()), 72)),
+        },
+        "dst seed",
+    )
+
+    def obs_fn(start, end):
+        hi = pd.Timestamp(end, tz="UTC") + pd.Timedelta(days=1)
+        ts = pd.date_range(pd.Timestamp(start, tz="UTC"), hi, freq="h")
+        ts = ts[~ts.isin(omit)]
+        st = stations()
+        return pd.DataFrame(
+            [(sid, t, 10.0) for sid in st["station_id"] for t in ts],
+            columns=["station_id", "ts_utc", "temp_c"],
+        )
+
+    out = issue(s, card, target, now=now, observations=obs_fn)
+    df = read_parquet(s, out["path"])
+    assert len(df) == 13 * 48
+    assert not df[["q05", "q50", "q95"]].isna().any().any()
+
+
+def test_interpolates_two_consecutive_missing_lag_slots(tmp_path, card):
+    s = LocalStore(tmp_path / "gap2")
+    nat, reg = revisions()
+    # Remove 2 consecutive half-hours (4 quarter-hours) from D-2 for region 11.
+    drop = pd.to_datetime(
+        ["2026-12-08 10:00", "2026-12-08 10:15", "2026-12-08 10:30", "2026-12-08 10:45"],
+        utc=True,
+    )
+    reg = reg[~((reg["region_code"] == "11") & (reg["ts_utc"].isin(drop)))]
+    s.commit(
+        {
+            "revisions/national_tr/date=a/r.parquet": to_parquet_bytes(nat),
+            "revisions/regional_tr/date=a/r.parquet": to_parquet_bytes(reg),
+            SNAP: to_parquet_bytes(hourly_temps("2026-12-09", 72)),
+        },
+        "seed",
+    )
+    out = issue(s, card, TARGET, now=NOW, observations=observations)
+    df = read_parquet(s, out["path"])
+    assert len(df) == 13 * 48
+
+
+def test_refuses_stale_and_flatline_inputs_and_lists_weather_once(tmp_path, card, monkeypatch):
+    s = LocalStore(tmp_path / "dq")
+    nat, reg = revisions()
+    # Stale inputs: truncate load > 6h before t0.
+    stale_cut = T0 - pd.Timedelta(hours=8)
+    s.commit(
+        {
+            "revisions/national_tr/date=a/r.parquet": to_parquet_bytes(
+                nat[nat["ts_utc"] <= stale_cut]
+            ),
+            "revisions/regional_tr/date=a/r.parquet": to_parquet_bytes(
+                reg[reg["ts_utc"] <= stale_cut]
+            ),
+            SNAP: to_parquet_bytes(hourly_temps("2026-12-09", 72)),
+        },
+        "stale",
+    )
+    with pytest.raises(ValueError, match="stale inputs"):
+        issue(s, card, TARGET, now=NOW, observations=observations)
+
+    # Flatline inputs within 6h of t0: freeze last 3 hours of region 11 before t0.
+    s2 = LocalStore(tmp_path / "flat")
+    reg_flat = reg.copy()
+    mask_flat = (reg_flat["region_code"] == "11") & (
+        reg_flat["ts_utc"] >= T0 - pd.Timedelta(hours=3)
+    )
+    reg_flat.loc[mask_flat, "consommation"] = 5000.0
+    s2.commit(
+        {
+            "revisions/national_tr/date=a/r.parquet": to_parquet_bytes(nat),
+            "revisions/regional_tr/date=a/r.parquet": to_parquet_bytes(reg_flat),
+            SNAP: to_parquet_bytes(hourly_temps("2026-12-09", 72)),
+        },
+        "flat",
+    )
+    with pytest.raises(ValueError, match="flatline detected"):
+        issue(s2, card, TARGET, now=NOW, observations=observations)
+
+    # Recovered flatline older than 6h before t0 must NOT refuse issuance.
+    s3 = LocalStore(tmp_path / "flat_old")
+    reg_old = reg.copy()
+    mask_old = (
+        (reg_old["region_code"] == "11")
+        & (reg_old["ts_utc"] >= T0 - pd.Timedelta(hours=18))
+        & (reg_old["ts_utc"] <= T0 - pd.Timedelta(hours=12))
+    )
+    reg_old.loc[mask_old, "consommation"] = 5000.0
+    s3.commit(
+        {
+            "revisions/national_tr/date=a/r.parquet": to_parquet_bytes(nat),
+            "revisions/regional_tr/date=a/r.parquet": to_parquet_bytes(reg_old),
+            SNAP: to_parquet_bytes(hourly_temps("2026-12-09", 72)),
+        },
+        "flat_old",
+    )
+    out_ok = issue(s3, card, TARGET, now=NOW, observations=observations)
+    assert out_ok["slots"] == 13 * 48
+
+    # weather_snapshot_at must call store.list() only once.
+    from gridcast.issue import weather_snapshot_at
+
+    calls = 0
+    orig_list = s2.list
+
+    def counting_list(prefix):
+        nonlocal calls
+        calls += 1
+        return orig_list(prefix)
+
+    monkeypatch.setattr(s2, "list", counting_list)
+    weather_snapshot_at(s2, T0)
+    assert calls == 1
+
+
+def test_band_tracking_reads_revisions_older_than_20_days(tmp_path, card):
+    """BandTracking history > 20d old widens since_date so ISO-dated revisions are loaded."""
+    from dataclasses import replace
+
+    from gridcast.timegrid import target_slots
+
+    s = LocalStore(tmp_path / "bt_old")
+    nat, reg = revisions(days=35)
+    # Partition by ISO date so since_date pruning is actually exercised.
+    files: dict[str, bytes] = {SNAP: to_parquet_bytes(hourly_temps("2026-12-09", 72))}
+    for d, g in nat.groupby(nat["ts_utc"].dt.strftime("%Y-%m-%d")):
+        files[f"revisions/national_tr/date={d}/r.parquet"] = to_parquet_bytes(g)
+    for d, g in reg.groupby(reg["ts_utc"].dt.strftime("%Y-%m-%d")):
+        files[f"revisions/regional_tr/date={d}/r.parquet"] = to_parquet_bytes(g)
+
+    old_day = date(2026, 11, 15)  # 25 days before TARGET (> LOAD_DAYS + 2)
+    slots = target_slots(old_day)
+    hist = pd.concat(
+        [
+            slots.assign(
+                region_code=r, target_date=pd.Timestamp(old_day), q05=0.5, q50=1.0, q95=1.0
+            )
+            for r in F.REGIONS
+        ],
+        ignore_index=True,
+    )
+    hist["model_version"] = card.version
+    files[f"forecasts/date={old_day:%Y-%m-%d}/{card.version}__20261114T110000Z.parquet"] = (
+        to_parquet_bytes(hist)
+    )
+    s.commit(files, "seed_iso")
+
+    tracked = replace(card, tracking={"eta": 0.02, "lag_days": 2, "tail": 0.05})
+    out = issue(s, tracked, TARGET, now=NOW, observations=observations)
+    assert out["band_tracking"]["days"] == 1
+    assert out["band_tracking"]["fr_offset_hi"] == 0.019

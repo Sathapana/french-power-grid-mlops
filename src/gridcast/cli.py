@@ -347,10 +347,6 @@ def golden(
     raise typer.Exit(0 if all(r["passed"] for r in results) else 1)
 
 
-if __name__ == "__main__":
-    app()
-
-
 @app.command("fetch-weather")
 def fetch_weather(
     start: Annotated[str, typer.Option(help="First day (UTC).")] = "2020-01-01",
@@ -415,3 +411,39 @@ def backtest_gbm(
             reuse_points,
         )
     )
+
+
+@app.command("compact-archive")
+def compact_archive(
+    store: StoreOpt = "local:data/archive",
+    older_than_days: Annotated[int, typer.Option(min=1)] = 30,
+    dry_run: Annotated[bool, typer.Option(help="Report partitions without modifying.")] = False,
+) -> None:
+    """Compact hourly archive fragments older than ``older_than_days`` to one file per day."""
+    _echo(jobs.compact_archive(store, older_than_days, dry_run))
+
+
+@app.command("cache-weather-obs")
+def cache_weather_obs(
+    store: StoreOpt = "local:data/archive",
+    days: Annotated[int, typer.Option(min=7, max=90)] = 30,
+) -> None:
+    """Cache trailing Météo-France observations (12 stations) in the archive store."""
+    _echo(jobs.cache_weather_obs(store, days))
+
+
+@app.command("verify-card")
+def verify_card(
+    card: Annotated[str, typer.Option(help="model.json path or hf:<repo>[@rev].")] = (
+        "models/production/model.json"
+    ),
+    max_mae_ratio: Annotated[float, typer.Option(help="Max allowed MAE / RTE ratio.")] = 1.0,
+) -> None:
+    """Validate a candidate model card (weights, backtest gates, and GBM smoke replays)."""
+    res = jobs.verify_card(card, max_mae_ratio_vs_rte=max_mae_ratio)
+    _echo(res)
+    raise typer.Exit(0 if res["passed"] else 1)
+
+
+if __name__ == "__main__":
+    app()

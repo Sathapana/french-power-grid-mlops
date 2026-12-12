@@ -7,7 +7,8 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PROJECT_ENVIRONMENT=/app/.venv \
     PATH=/app/.venv/bin:$PATH \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    HF_HOME=/tmp/hf
 
 WORKDIR /app
 # Dependencies first, so source edits do not invalidate this layer.
@@ -16,7 +17,9 @@ RUN uv sync --locked --no-default-groups --group serve --no-install-project
 COPY src ./src
 RUN uv sync --locked --no-default-groups --group serve
 
-RUN useradd --system --uid 10001 gridcast
+RUN useradd --system --create-home --uid 10001 gridcast \
+    && mkdir -p /tmp/hf \
+    && chown gridcast:gridcast /tmp/hf
 USER gridcast
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \

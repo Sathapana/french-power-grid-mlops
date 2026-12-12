@@ -1,7 +1,11 @@
 {{
     config(
+        materialized='incremental',
+        incremental_strategy='delete+insert',
+        unique_key=['region_code', 'ts_utc'],
         post_hook=[
             "create unique index if not exists {{ this.name }}_key_idx on {{ this }} (region_code, ts_utc)",
+            "create index if not exists {{ this.name }}_paris_idx on {{ this }} (region_code, ts_paris)",
             "analyze {{ this }}",
         ]
     )
@@ -12,6 +16,33 @@
   (consolidated inputs, optimistic) track of ADR-0004. Never use it to reconstruct what
   was known at a past forecast time: that is as_of().
 -#}
+with base as (
+    select v.*
+    from {{ ref('int_grid_vintages') }} as v
+    {% if is_incremental() %}
+    where exists (
+        select 1
+        from {{ ref('int_grid_vintages') }} as touched
+        where touched.region_code = v.region_code
+          and touched.ts_utc = v.ts_utc
+          and (
+              touched.loaded_at_utc >= (
+                  select coalesce(max(loaded_at_utc), '1900-01-01'::timestamptz) - interval '1 hour'
+                  from {{ this }}
+              )
+              or (
+                  touched.source_vintage = 'tr'
+                  and touched.known_from_utc >= (
+                      select coalesce(max(known_from_utc), '1900-01-01'::timestamptz) - interval '7 days'
+                      from {{ this }}
+                      where source_vintage = 'tr'
+                  )
+              )
+          )
+    )
+    {% endif %}
+)
+
 select
     region_code,
     ts_utc,
@@ -19,6 +50,7 @@ select
     {{ to_paris('ts_utc') }}::date                                   as paris_date,
     source_vintage,
     known_from_utc,
+    loaded_at_utc,
     consumption_mw,
     rte_forecast_d1_mw,
     rte_forecast_d0_mw,
@@ -33,11 +65,11 @@ select
     co2_g_per_kwh
 from (
     select
-        v.*,
+        b.*,
         row_number() over (
             partition by region_code, ts_utc
             order by vintage_rank desc, known_from_utc desc
         ) as maturity_rank
-    from {{ ref('int_grid_vintages') }} as v
+    from base as b
 ) as ranked
 where maturity_rank = 1

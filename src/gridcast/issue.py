@@ -18,10 +18,17 @@ from datetime import date, timedelta
 
 import pandas as pd
 
-from gridcast.forecast import as_of_series, forecast_day
+from gridcast import alerts
+from gridcast.forecast import HISTORY_DAYS, as_of_series, forecast_day
 from gridcast.hub import GbmCard, ModelCard
 from gridcast.models.conformal import apply_offsets, tracking_offsets
-from gridcast.store import Store, read_parquet, read_parquet_tree, to_parquet_bytes
+from gridcast.store import (
+    Store,
+    read_parquet,
+    read_parquet_tree,
+    read_parquet_trees,
+    to_parquet_bytes,
+)
 from gridcast.timegrid import PARIS, issue_time
 
 REVISIONS = "revisions/national_tr/"
@@ -29,6 +36,8 @@ REGIONAL_REVISIONS = "revisions/regional_tr/"
 WEATHER_SNAPSHOTS = "weather/openmeteo_live/"
 SNAPSHOT_MAX_AGE = pd.Timedelta(hours=36)
 GBM_REQUIRED = ["lag_48h_r", "lag_168h_r", "lag_336h_r", "temp", "temp_lag_168h", "temp_mean_d2"]
+LAG_INTERP_COLS = ("lag_48h_r", "lag_168h_r", "lag_336h_r", "temp_lag_168h")
+MAX_INTERP_LAG_SLOTS = 2
 COLUMNS = [
     "region_code", "target_date", "ts_utc", "ts_paris", "q05", "q50", "q95",
     "model", "model_version", "issue_at_utc", "data_as_of_utc", "issued_at_utc",
@@ -45,7 +54,8 @@ def default_target(now: pd.Timestamp) -> date:
 
 
 def _mstl_forecast(store: Store, card: ModelCard, target: date, t0: pd.Timestamp):
-    revisions = read_parquet_tree(store, REVISIONS)
+    since = target - timedelta(days=HISTORY_DAYS + 14)
+    revisions = read_parquet_tree(store, REVISIONS, since_date=since)
     if revisions.empty:
         raise ValueError(f"no revision log under {REVISIONS} in {store.uri}")
     history = as_of_series(revisions, t0)
@@ -61,10 +71,10 @@ def weather_snapshot_at(store: Store, t0: pd.Timestamp) -> tuple[str, pd.DataFra
     """The newest Open-Meteo snapshot stamped at or before t0 (and at most 36 h old)."""
     from gridcast.live_features import snapshot_paths_before
 
-    paths = []
-    for k in range(3):
-        day = (t0 - pd.Timedelta(days=k)).date()
-        paths += store.list(f"{WEATHER_SNAPSHOTS}date={day:%Y-%m-%d}/")
+    prefixes = tuple(
+        f"{WEATHER_SNAPSHOTS}date={(t0 - pd.Timedelta(days=k)).date():%Y-%m-%d}/" for k in range(3)
+    )
+    paths = [p for p in store.list(WEATHER_SNAPSHOTS) if p.startswith(prefixes)]
     chosen = snapshot_paths_before(paths, t0, SNAPSHOT_MAX_AGE)
     if not chosen:
         raise ValueError(f"no weather snapshot in the {SNAPSHOT_MAX_AGE} before {t0}")
@@ -77,23 +87,68 @@ def _gbm_forecast(store: Store, card: GbmCard, target: date, t0: pd.Timestamp, o
     from gridcast.ingest.weather import stations
     from gridcast.models.reconcile import reconcile_frame
 
-    revisions = pd.concat(
-        [read_parquet_tree(store, REVISIONS), read_parquet_tree(store, REGIONAL_REVISIONS)],
-        ignore_index=True,
+    cfg = card.band_tracking()
+    history = (
+        issued_history(store, card.version, target - timedelta(days=cfg.lag_days))
+        if cfg is not None
+        else pd.DataFrame()
     )
+    since = target - timedelta(days=L.LOAD_DAYS + 2)
+    if not history.empty:
+        since = min(
+            since,
+            pd.to_datetime(history["target_date"]).min().date() - timedelta(days=1),
+        )
+    revisions = read_parquet_trees(store, [REVISIONS, REGIONAL_REVISIONS], since_date=since)
     if revisions.empty:
         raise ValueError(f"no revision log in {store.uri}")
     load = L.as_of_load(revisions, t0)
+    last_known = load.groupby("region_code")["ts_utc"].max().reindex(card.regions)
+    present_last = last_known.dropna()
+    if not present_last.empty and t0 - present_last.min() > timedelta(hours=6):
+        raise ValueError(f"stale inputs: last value {present_last.min()} vs {t0}")
+    recent_cut = t0 - pd.Timedelta(hours=6)
+    recent = load[load["ts_utc"] >= recent_cut].sort_values("ts_utc")
+    flat_regions = [
+        reg
+        for reg in card.regions
+        if alerts._flatline_mask(
+            recent.loc[recent["region_code"] == reg, "consumption_mw"].to_numpy(float)
+        ).any()
+    ]
+    if flat_regions:
+        raise ValueError(f"flatline detected in inputs before {t0}: {flat_regions}")
+
     snap_path, snap = weather_snapshot_at(store, t0)
     st = stations()
     obs = observations(target - timedelta(days=L.LOAD_DAYS), t0.date())
     obs = obs[obs["ts_utc"] < t0]
+    wind_obs = L.weather_grid(obs, st, "wind_ms") if "wind_ms" in obs.columns else None
+    wind_fc = L.weather_grid(snap, st, "wind_ms") if "wind_ms" in snap.columns else None
     rows = L.mart_rows(
-        load, L.weather_grid(obs, st), L.weather_grid(snap, st), target, card.regions
+        load,
+        L.weather_grid(obs, st),
+        L.weather_grid(snap, st),
+        target,
+        card.regions,
+        wind_obs=wind_obs,
+        wind_fc=wind_fc,
     )
     feats = F.build_features(rows, "fc")
     tgt = (rows["paris_date"] == pd.Timestamp(target)).to_numpy()
     rows, feats = rows[tgt].reset_index(drop=True), feats[tgt].reset_index(drop=True)
+    for reg in rows["region_code"].unique():
+        idx = rows.index[rows["region_code"] == reg]
+        order = idx[rows.loc[idx, "slot_of_day"].argsort().to_numpy()]
+        for col in LAG_INTERP_COLS:
+            s = feats.loc[order, col]
+            n_na = int(s.isna().sum())
+            if 0 < n_na <= MAX_INTERP_LAG_SLOTS and int(s.notna().sum()) >= 2:
+                feats.loc[order, col] = s.interpolate(method="linear", limit_direction="both")
+                if col == "temp_lag_168h":
+                    feats.loc[order, "temp_minus_lag_168h"] = (
+                        feats.loc[order, "temp"] - feats.loc[order, "temp_lag_168h"]
+                    )
     missing = {c: sorted(set(rows.loc[feats[c].isna(), "region_code"])) for c in GBM_REQUIRED}
     missing = {c: r for c, r in missing.items() if r}
     if missing:
@@ -108,9 +163,7 @@ def _gbm_forecast(store: Store, card: GbmCard, target: date, t0: pd.Timestamp, o
         lo, hi = corr[reg].apply(*(out.loc[idx, q] for q in ("q05", "q50", "q95")))
         out.loc[idx, "q05"], out.loc[idx, "q95"] = lo, hi
     tracking = {}
-    cfg = card.band_tracking()
     if cfg is not None:
-        history = issued_history(store, card.version, target - timedelta(days=cfg.lag_days))
         if not history.empty:
             history = history.merge(
                 load.rename(columns={"consumption_mw": "y"}), on=["region_code", "ts_utc"]
@@ -122,7 +175,6 @@ def _gbm_forecast(store: Store, card: GbmCard, target: date, t0: pd.Timestamp, o
                 *(out.loc[idx, q] for q in ("q05", "q50", "q95")), off_lo, off_hi
             )
             out.loc[idx, "q05"], out.loc[idx, "q95"] = lo, hi
-    last_known = load.groupby("region_code")["ts_utc"].max().reindex(card.regions)
     out["target_date"] = pd.Timestamp(target)
     out["issue_at_utc"] = t0
     out["data_as_of_utc"] = last_known.min()
@@ -187,7 +239,11 @@ def issue(
         return {"target_date": str(target), "skipped": "already issued", "path": existing[-1]}
     if isinstance(card, GbmCard):
         if observations is None:
-            from gridcast.ingest.weather import fetch_observations as observations
+            from gridcast.ingest.weather import load_cached_observations
+
+            def observations(start: date, end: date):
+                return load_cached_observations(store, start, end, t0)
+
         fc, meta = _gbm_forecast(store, card, target, t0, observations)
     else:
         fc, meta = _mstl_forecast(store, card, target, t0)

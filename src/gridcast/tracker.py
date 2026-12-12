@@ -13,8 +13,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
+import time
 from datetime import timedelta
 from typing import Protocol
 
@@ -57,9 +59,18 @@ class Tracker(Protocol):
 class GitHub:
     """The few REST calls the tracker needs (token: the workflow's GITHUB_TOKEN)."""
 
-    def __init__(self, repo: str | None = None, token: str | None = None) -> None:
+    def __init__(
+        self,
+        repo: str | None = None,
+        token: str | None = None,
+        *,
+        max_retries: int = 3,
+        backoff: float = 1.0,
+    ) -> None:
         self.repo = repo or os.environ["GITHUB_REPOSITORY"]
         token = token or os.environ["GITHUB_TOKEN"]
+        self.max_retries = max_retries
+        self.backoff = backoff
         self.http = httpx.Client(
             base_url=f"https://api.github.com/repos/{self.repo}",
             headers={
@@ -70,11 +81,35 @@ class GitHub:
             timeout=30,
         )
 
+    def _request(self, method: str, path: str, **kwargs) -> httpx.Response:
+        call = getattr(self.http, method.lower())
+        last_exc: Exception | None = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                r = call(path, **kwargs)
+            except httpx.TransportError as exc:
+                last_exc = exc
+                if attempt == self.max_retries:
+                    raise
+                time.sleep(self.backoff * (2**attempt))
+                continue
+            if (r.status_code == 429 or 500 <= r.status_code < 600) and attempt < self.max_retries:
+                delay = self.backoff * (2**attempt)
+                retry_after = r.headers.get("Retry-After")
+                if retry_after is not None:
+                    with contextlib.suppress(ValueError):
+                        delay = max(0.0, float(retry_after))
+                time.sleep(delay)
+                continue
+            r.raise_for_status()
+            return r
+        assert last_exc is not None
+        raise last_exc
+
     def _get_all(self, path: str, **params) -> list[dict]:
         out, page = [], 1
         while True:
-            r = self.http.get(path, params={**params, "per_page": 100, "page": page})
-            r.raise_for_status()
+            r = self._request("GET", path, params={**params, "per_page": 100, "page": page})
             batch = r.json()
             out += batch
             if len(batch) < 100:
@@ -89,21 +124,19 @@ class GitHub:
         return self._get_all(f"/issues/{number}/comments")
 
     def create_issue(self, title: str, body: str, labels: list[str]) -> dict:
-        r = self.http.post("/issues", json={"title": title, "body": body, "labels": labels})
-        r.raise_for_status()
-        return r.json()
+        return self._request(
+            "POST", "/issues", json={"title": title, "body": body, "labels": labels}
+        ).json()
 
     def comment(self, number: int, body: str) -> dict:
-        r = self.http.post(f"/issues/{number}/comments", json={"body": body})
-        r.raise_for_status()
-        return r.json()
+        return self._request("POST", f"/issues/{number}/comments", json={"body": body}).json()
 
     def ensure_labels(self, labels: dict[str, tuple[str, str]]) -> None:
         have = {x["name"] for x in self._get_all("/labels")}
         for name, (color, description) in labels.items():
             if name not in have:
                 body = {"name": name, "color": color, "description": description}
-                self.http.post("/labels", json=body).raise_for_status()
+                self._request("POST", "/labels", json=body)
 
 
 # --- issues from incidents --------------------------------------------------------------

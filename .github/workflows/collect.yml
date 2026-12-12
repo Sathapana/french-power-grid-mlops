@@ -56,6 +56,18 @@ jobs:
             echo "::warning::weather snapshot failed (see log); the next hourly run retries"
             exit 1
           }
+      - name: cache recent meteo-france observations (daily 08:xx UTC)
+        continue-on-error: true
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GRIDCAST_STORE: ${{ vars.GRIDCAST_STORE }}
+        run: |
+          set -o pipefail
+          if [ "$(date -u +%H)" = "08" ]; then
+            uv run gridcast cache-weather-obs | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "skip: only runs at 08:xx UTC"
+          fi
       # ADR-0011: judge today's and yesterday's issued forecasts against the actuals just
       # collected; new alerts go to alerts/ on the Hub, and each new incident is a warning.
       - name: check alerts

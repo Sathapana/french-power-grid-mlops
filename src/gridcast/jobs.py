@@ -37,27 +37,28 @@ def collect(store_uri: str, datasets: tuple[str, ...] = TR_KEYS, lookback_hours:
     from gridcast.ingest.collect import collect as run_collect
     from gridcast.store import open_store
 
-    results = run_collect(
-        OdreClient(), open_store(store_uri), tuple(datasets), timedelta(hours=lookback_hours)
-    )
+    with OdreClient() as client:
+        results = run_collect(
+            client, open_store(store_uri), tuple(datasets), timedelta(hours=lookback_hours)
+        )
     return [asdict(r) for r in results]
 
 
 def backfill(datasets: tuple[str, ...] = CONS_DEF_KEYS, out_dir: Path = Path("data/raw")):
     from gridcast.ingest.backfill import backfill as run_backfill
 
-    client = OdreClient()
     out = []
-    for key in datasets:
-        path, quota = run_backfill(client, key, out_dir)
-        out.append(
-            {
-                "dataset": key,
-                "path": str(path),
-                "mb": round(path.stat().st_size / 1e6, 1),
-                "quota_remaining": quota.dataset_remaining,
-            }
-        )
+    with OdreClient() as client:
+        for key in datasets:
+            path, quota = run_backfill(client, key, out_dir)
+            out.append(
+                {
+                    "dataset": key,
+                    "path": str(path),
+                    "mb": round(path.stat().st_size / 1e6, 1),
+                    "quota_remaining": quota.dataset_remaining,
+                }
+            )
     return out
 
 
@@ -74,21 +75,15 @@ def load_cons_def(datasets: tuple[str, ...] = CONS_DEF_KEYS, raw_dir: Path = Pat
 
 def load_revisions(store_uri: str, datasets: tuple[str, ...] = TR_KEYS):
     from gridcast import pg
-    from gridcast.store import open_store, read_parquet
+    from gridcast.store import open_store, read_parquet_tree
 
     st = open_store(store_uri)
     out = {}
     for key in datasets:
-        paths = st.list(f"revisions/{key}/")
-        frames = [read_parquet(st, p) for p in paths]
-        frames = [f for f in frames if f is not None and not f.empty]
+        df = read_parquet_tree(st, f"revisions/{key}/")
         table = f"odre_{key}_revisions"
         out[f"raw.{table}"] = (
-            pg.load_append_idempotent(
-                pg.dsn_from_env(), table, pd.concat(frames, ignore_index=True)
-            )
-            if frames
-            else 0
+            pg.load_append_idempotent(pg.dsn_from_env(), table, df) if not df.empty else 0
         )
     return out
 
@@ -141,9 +136,11 @@ def log_backtest(backtest_dir: Path, mlflow_uri: str) -> list[str]:
     """(Re)log a saved backtest to MLflow, e.g. when the server was down during the run."""
     import json
 
-    from gridcast.eval import backtest as bt
-
     summary = json.loads((Path(backtest_dir) / "summary.json").read_text())
+    if summary.get("kind", "mstl") == "gbm":
+        from gridcast.eval import gbm_backtest as bt
+    else:
+        from gridcast.eval import backtest as bt
     return bt.log_to_mlflow(summary, Path(backtest_dir), mlflow_uri)
 
 
@@ -683,3 +680,102 @@ def backtest_gbm(
     if mlflow_uri:
         summary["mlflow_run_ids"] = gb.log_to_mlflow(summary, out, mlflow_uri)
     return {"dir": str(out), **{k: summary[k] for k in ("champion", "national", "regional")}}
+
+
+# --- Archive compaction, weather obs cache, and card verification -------------------------
+def compact_archive(
+    store_uri: str,
+    older_than_days: int = 30,
+    dry_run: bool = False,
+    prefixes: tuple[str, ...] = (
+        "revisions/national_tr/",
+        "revisions/regional_tr/",
+    ),
+) -> dict:
+    """Compact hourly Parquet fragments older than ``older_than_days`` to 1 file per day."""
+    from datetime import UTC, date, datetime
+
+    from gridcast.store import (
+        HubStore,
+        _partition_date,
+        open_store,
+        read_parquet,
+        to_parquet_bytes,
+    )
+
+    for p in prefixes:
+        if p.startswith("weather/openmeteo_live"):
+            raise ValueError(
+                "weather/openmeteo_live/ must not be compacted: each file is stamped by fetch time"
+            )
+
+    st = open_store(store_uri)
+    cutoff = datetime.now(UTC).date() - timedelta(days=older_than_days)
+    compacted: list[dict] = []
+    files_removed = 0
+
+    for prefix in prefixes:
+        by_day: dict[date, list[str]] = {}
+        for p in st.list(prefix):
+            if not p.endswith(".parquet"):
+                continue
+            d = _partition_date(p)
+            if d is not None and d < cutoff:
+                by_day.setdefault(d, []).append(p)
+        to_write: dict[str, bytes] = {}
+        to_delete: list[str] = []
+        snap_root: Path | None = None
+        if not dry_run and isinstance(st, HubStore) and any(len(v) > 1 for v in by_day.values()):
+            pats = [p for paths in by_day.values() if len(paths) > 1 for p in paths]
+            snap_root = Path(
+                st.api.snapshot_download(st.repo_id, repo_type="dataset", allow_patterns=pats)
+            )
+        for d, paths in sorted(by_day.items()):
+            if len(paths) <= 1:
+                continue
+            dest = f"{prefix}date={d:%Y-%m-%d}/compacted.parquet"
+            old_paths = [p for p in paths if p != dest]
+            if not dry_run:
+                if snap_root is not None:
+                    frames = [pd.read_parquet(snap_root / p) for p in paths]
+                else:
+                    frames = [read_parquet(st, p) for p in paths]
+                frames = [f for f in frames if f is not None and not f.empty]
+                if not frames:
+                    continue
+                merged = pd.concat(frames, ignore_index=True).drop_duplicates()
+                if "ts_utc" in merged.columns:
+                    merged = merged.sort_values("ts_utc", ignore_index=True)
+                to_write[dest] = to_parquet_bytes(merged)
+                to_delete.extend(old_paths)
+            files_removed += len(old_paths)
+            compacted.append({"partition": f"{prefix}date={d:%Y-%m-%d}/", "merged": len(paths)})
+        if not dry_run and to_write:
+            st.commit(
+                to_write,
+                f"compact {prefix} ({len(compacted)} partitions before {cutoff})",
+                delete=to_delete,
+            )
+    return {
+        "cutoff_date": str(cutoff),
+        "dry_run": dry_run,
+        "partitions_compacted": len(compacted),
+        "files_removed": files_removed,
+        "details": compacted,
+    }
+
+
+def cache_weather_obs(store_uri: str, days: int = 30) -> dict:
+    from gridcast.ingest.weather import cache_recent_observations
+    from gridcast.store import open_store
+
+    return cache_recent_observations(open_store(store_uri), days=days)
+
+
+def verify_card(
+    card_source: str = "models/production/model.json",
+    max_mae_ratio_vs_rte: float = 1.0,
+) -> dict:
+    from gridcast.hub import verify_card as _verify_card
+
+    return _verify_card(card_source, max_mae_ratio_vs_rte=max_mae_ratio_vs_rte)
