@@ -314,6 +314,14 @@ def alert_report(store_uri, by="M"):
     return tracker.precision(labels, by).to_dict("records")
 
 
+def golden_supply(build=False):
+    from gridcast.eval import supply_golden as g
+
+    if build:
+        g.build()
+    return [g.replay(e) for e in g.EVENTS]
+
+
 def golden(build=False, keys=None, workers=4):
     from dataclasses import asdict
 

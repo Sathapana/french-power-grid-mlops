@@ -203,6 +203,14 @@ def alert(
     _echo(jobs.alert(store, model, now))
 
 
+@app.command("golden-supply")
+def golden_supply(
+    build: Annotated[bool, typer.Option(help="Re-cut fixtures from the warehouse.")] = False,
+) -> None:
+    """Golden replays of the nuclear supply detector (ADR-0014)."""
+    _echo(jobs.golden_supply(build))
+
+
 @app.command("open-issues")
 def open_issues(
     store: StoreOpt = "local:data/archive",

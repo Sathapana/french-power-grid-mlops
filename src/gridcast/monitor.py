@@ -39,8 +39,17 @@ COLUMNS = [
 ]  # fmt: skip
 
 
+SUPPLY_COOLDOWN = pd.Timedelta(hours=36)  # a lasting outage scores on consecutive days
+
+
 def family(kind: str) -> str:
+    if kind.startswith("supply"):
+        return "supply"
     return "dq" if kind.startswith("dq") else "load"
+
+
+def cooldown(fam: str) -> pd.Timedelta:
+    return SUPPLY_COOLDOWN if fam == "supply" else COOLDOWN
 
 
 def alert_id(target: date, region: str, kind: str, ts: pd.Timestamp) -> str:
@@ -111,8 +120,9 @@ def assign_incidents(new: pd.DataFrame, known: pd.DataFrame) -> pd.DataFrame:
             last[inc] = x["ts_utc"].max()
         for _, row in g.sort_values("ts_utc").iterrows():
             ts = row["ts_utc"]
-            open_ = [i for i, t in last.items() if pd.Timedelta(0) <= ts - t < COOLDOWN]
-            near = [i for i, t in last.items() if abs(ts - t) < COOLDOWN]
+            gap = cooldown(fam)
+            open_ = [i for i, t in last.items() if pd.Timedelta(0) <= ts - t < gap]
+            near = [i for i, t in last.items() if abs(ts - t) < gap]
             match = open_ or near
             if match:
                 inc, is_new = sorted(match)[0], False
@@ -121,6 +131,34 @@ def assign_incidents(new: pd.DataFrame, known: pd.DataFrame) -> pd.DataFrame:
             last[inc] = max(last.get(inc, ts), ts)
             out.append({**row.to_dict(), "incident_id": inc, "new_incident": is_new})
     return pd.DataFrame(out)
+
+
+def supply_alerts(national: pd.DataFrame, now: pd.Timestamp, targets: list[date]) -> pd.DataFrame:
+    """ADR-0014: nuclear output far below what availability and residual demand imply."""
+    from gridcast import supply
+
+    grid = supply.latest_values(national, now)
+    rows = []
+    for a in supply.detect(grid, days=targets):
+        target = a.ts_utc.tz_convert(PARIS).date()
+        rows.append(
+            {
+                "alert_id": alert_id(target, "FR", supply.KIND, a.ts_utc),
+                "target_date": pd.Timestamp(target),
+                "region_code": "FR",
+                "kind": supply.KIND,
+                "ts_utc": a.ts_utc,
+                "ts_paris": a.ts_utc.tz_convert(PARIS).tz_localize(None),
+                "severity": a.severity,
+                "detail": a.detail,
+                "y_mw": a.actual_mw,
+                "q05": float("nan"),
+                "q50": a.expected_mw,
+                "q95": float("nan"),
+                "model_version": supply.VERSION,
+            }
+        )
+    return pd.DataFrame(rows, columns=[c for c in COLUMNS if c not in _DERIVED])
 
 
 def known_alerts(store: Store, targets: list[date]) -> pd.DataFrame:
@@ -134,9 +172,9 @@ def run(store: Store, production_version: str | None, now: pd.Timestamp | None =
     now = pd.Timestamp.now(tz="UTC") if now is None else now
     today = now.tz_convert(PARIS).date()
     targets = [today - timedelta(days=1), today]
+    national = read_parquet_tree(store, REVISIONS)
     revisions = pd.concat(
-        [read_parquet_tree(store, REVISIONS), read_parquet_tree(store, REGIONAL_REVISIONS)],
-        ignore_index=True,
+        [national, read_parquet_tree(store, REGIONAL_REVISIONS)], ignore_index=True
     )
     actual = actuals_now(revisions, now) if not revisions.empty else None
     found, used = [], {}
@@ -148,6 +186,8 @@ def run(store: Store, production_version: str | None, now: pd.Timestamp | None =
             continue
         used[str(d)] = str(fc["model_version"].iloc[0])
         found.append(evaluate_forecast(fc, actual, now))
+    if not national.empty and "nucleaire" in national:
+        found.append(supply_alerts(national, now, targets))
     found = [f for f in found if not f.empty]
     known = known_alerts(store, [*targets, targets[0] - timedelta(days=1)])
     new = pd.concat(found, ignore_index=True) if found else pd.DataFrame()

@@ -37,6 +37,7 @@ LABELS = {
     TAG: ("0e8a16", "Raised by gridcast's hourly alert job"),
     "kind:load": ("1d76db", "Load outside the forecast band"),
     "kind:dq": ("d4c5f9", "Data quality: flat line or missing data"),
+    "kind:supply": ("fef2c0", "Nuclear output far below what availability and demand imply"),
     **VERDICTS,
 }
 LOOKBACK_DAYS = 3
@@ -118,7 +119,11 @@ def _table(alerts: pd.DataFrame) -> str:
         "|---|---|---|---|---|---|---|",
     ]
     for r in alerts.sort_values(["ts_utc", "region_code"]).itertuples():
-        band = f"{r.q05:,.0f}-{r.q95:,.0f}" if pd.notna(r.q05) else "-"
+        band = (
+            f"{r.q05:,.0f}-{r.q95:,.0f}"
+            if pd.notna(r.q05)
+            else (f"expected {r.q50:,.0f}" if pd.notna(r.q50) else "-")
+        )
         actual = f"{r.y_mw:,.0f}" if pd.notna(r.y_mw) else "missing"
         lines.append(
             f"| {r.ts_paris:%Y-%m-%d %H:%M} | {REGION_NAMES.get(r.region_code, r.region_code)} "
@@ -136,7 +141,9 @@ def issue_title(incident: str, alerts: pd.DataFrame) -> str:
     regions = alerts.drop_duplicates("region_code")["region_code"]
     names = ", ".join(REGION_NAMES.get(r, r) for r in regions)
     fam = family(first["kind"])
-    what = "Load outside the band" if fam == "load" else "Data quality"
+    what = {"load": "Load outside the band", "supply": "Nuclear output drop"}.get(
+        fam, "Data quality"
+    )
     return (
         f"{what}: {names}, {first['ts_paris']:%Y-%m-%d %H:%M} Paris "
         f"(max severity {alerts['severity'].max():.1f})"
@@ -227,7 +234,7 @@ def label_rows(issues: list[dict], now: pd.Timestamp) -> pd.DataFrame:
         names = {lab["name"] for lab in i.get("labels", [])}
         verdicts = sorted(names & set(VERDICTS))
         verdict = verdicts[0] if len(verdicts) == 1 else ("conflict" if verdicts else None)
-        fam = "dq" if "kind:dq" in names else "load"
+        fam = next((k[5:] for k in ("kind:dq", "kind:supply") if k in names), "load")
         rows.append(
             {
                 "incident_id": m.group(1),
