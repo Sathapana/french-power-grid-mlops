@@ -178,6 +178,31 @@ def issue(
     _echo(result)
 
 
+@app.command("golden-gbm")
+def golden_gbm(
+    build: Annotated[bool, typer.Option(help="Re-cut fixtures (backtest + warehouse).")] = False,
+    key: Annotated[list[str] | None, typer.Option(help="Only these events.")] = None,
+) -> None:
+    """Golden-event replays of the served LightGBM pipeline, 13 series (ADR-0011)."""
+    _echo(jobs.golden_gbm(build, key))
+
+
+@app.command()
+def alert(
+    store: StoreOpt = "local:data/archive",
+    model: Annotated[
+        str | None,
+        typer.Option(
+            envvar="GRIDCAST_MODEL_CARD",
+            help="Production card (model.json or hf:<repo>[@rev]); its forecasts are judged.",
+        ),
+    ] = None,
+    now: Annotated[str | None, typer.Option(help="Replay at this UTC time (ISO).")] = None,
+) -> None:
+    """Judge today's and yesterday's forecasts against the actuals; record new alerts."""
+    _echo(jobs.alert(store, model, now))
+
+
 @app.command()
 def golden(
     build: Annotated[bool, typer.Option(help="Re-cut fixtures from the warehouse.")] = False,

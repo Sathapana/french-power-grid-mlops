@@ -18,7 +18,11 @@ Weekend 6 done: per-region conformal bands and WLS reconciliation give **0.87 ×
 88% coverage** for France (every region 88–89%), which meets the Level 2 bar. The LightGBM card
 is the production model and issues France and the 12 regions daily; MSTL keeps issuing as
 the baseline ([ADR-0010](docs/adr/0010-calibration-reconciliation-serving.md)).
-Next (weekend 7): alerting on the regional forecasts and golden replays with weather.
+Weekend 7 done: `gridcast alert` judges the issued forecasts of all 13 series every hour after
+`collect`, groups alerts into incidents and appends them to the Hub. Golden replays of the
+served LightGBM cover Storm Ciarán, where only Brittany pages
+([ADR-0011](docs/adr/0011-regional-alerting-and-golden-replays.md)).
+Next (weekend 8): the Streamlit dashboard on an HF Space.
 
 ## Why the collector comes first
 
@@ -146,6 +150,8 @@ uv run gridcast backtest-gbm                   # LightGBM, 12 quarterly refits, 
 uv run gridcast backtest-gbm --reuse-points data/backtest/<id>   # post-processing only (~2 min)
 uv run python scripts/gbm_report.py            # error and coverage by season, holidays, Christmas
 uv run gridcast train-gbm                      # production boosters + frozen calibration -> data/model/lgbm
+uv run gridcast golden-gbm                     # served-LightGBM replays, 13 series (--build re-cuts)
+uv run gridcast alert --model data/model/lgbm/model.json   # judge today's/yesterday's forecasts
 uv run pytest -m warehouse                     # live feature rebuild == dbt mart
 
 # Issue a forecast into a local archive, then serve it
@@ -188,9 +194,10 @@ one. An external cron service calls `workflow_dispatch` every hour (collect) and
 ```
 src/gridcast/   ingest/ (odre, normalize, revision_log, collect, backfill, holidays, weather),
                 models/ (persistence, MSTL, LightGBM, bands, conformal, reconcile),
-                eval/ (metrics, backtest, gbm_backtest, golden),
+                eval/ (metrics, backtest, gbm_backtest, golden, gbm_golden),
                 features.py (day-ahead features), live_features.py (the same rows from the Hub),
-                forecast.py (the one forecast path), issue.py, alerts.py, hub.py (model card),
+                forecast.py (the one forecast path), issue.py, alerts.py (rule), monitor.py
+                (hourly alert job), hub.py (model card),
                 serve/api.py (FastAPI), timegrid.py, holidays.py, store.py, pg.py, jobs.py, cli.py
 dbt/            models (staging / intermediate / marts), macros (as_of), seeds, tests
 flows/          Prefect flows (thin wrappers over gridcast.jobs)

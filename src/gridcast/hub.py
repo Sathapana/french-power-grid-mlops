@@ -237,6 +237,19 @@ def export_card(
     return info.oid
 
 
+def card_version(source: str) -> str:
+    """Only the version of a card (model.json alone: no booster download)."""
+    if source.startswith("hf:"):
+        from huggingface_hub import hf_hub_download
+
+        repo, _, rev = source[3:].partition("@")
+        path = hf_hub_download(
+            repo, "model.json", repo_type="model", revision=rev or PRODUCTION_TAG
+        )
+        return json.loads(Path(path).read_text())["version"]
+    return json.loads(Path(source).read_text())["version"]
+
+
 def load_card(source: str):
     """A ``ModelCard`` or ``GbmCard`` from a model.json path or ``hf:<repo>[@<rev>]``.
 

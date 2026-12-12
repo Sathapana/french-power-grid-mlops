@@ -16,3 +16,4 @@ data.gouv.fr and Open-Meteo APIs. Where they conflict with `docs/framing-dossier
 | [0008](0008-weather-covariates.md) | Weather: one station per region, population-weighted France; honest forecast = nearest archived lead to what D-1 00 UTC can give |
 | [0009](0009-lightgbm-quantile-models.md) | LightGBM quantile models, scale-free target, one global model for 12 regions + France; 0.88 × RTE MAE with honest weather, bands not yet calibrated |
 | [0010](0010-calibration-reconciliation-serving.md) | Rolling CQR bands per region, WLS reconciliation (France = sum of regions), LightGBM served live from the Hub archive; 0.87 × RTE MAE, 88% coverage |
+| [0011](0011-regional-alerting-and-golden-replays.md) | Hourly `gridcast alert` on 13 series, alerts grouped into incidents (3.2/30 days on the backtest), golden replays of the served LightGBM incl. Storm Ciarán |

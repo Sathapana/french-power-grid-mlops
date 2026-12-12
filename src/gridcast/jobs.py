@@ -272,6 +272,19 @@ def issue(store_uri, model_source, target=None, force=False):
     return run_issue(open_store(store_uri), load_card(model_source), target, force=force)
 
 
+def alert(store_uri, model_source=None, now=None):
+    """Hourly alert check on the live track (ADR-0011)."""
+    from gridcast import monitor
+    from gridcast.hub import card_version
+    from gridcast.store import open_store
+
+    version = card_version(model_source) if model_source else None
+    if now is not None:
+        now = pd.Timestamp(now)
+        now = now.tz_localize("UTC") if now.tzinfo is None else now.tz_convert("UTC")
+    return monitor.run(open_store(store_uri), version, now)
+
+
 def golden(build=False, keys=None, workers=4):
     from dataclasses import asdict
 
@@ -292,6 +305,17 @@ def golden(build=False, keys=None, workers=4):
         r["alerts"] = g.alert_times(e, hist, band)
         out.append(r)
     return out
+
+
+def golden_gbm(build=False, keys=None):
+    from dataclasses import asdict
+
+    from gridcast.eval import gbm_golden as g
+
+    events = [e for e in g.EVENTS if not keys or e.key in keys]
+    if build:
+        g.build(events)
+    return [asdict(g.replay(e, g.load(e.key))) for e in events]
 
 
 # --- Weekend 4: weather covariates (ADR-0008) ---------------------------------------------

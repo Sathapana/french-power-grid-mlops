@@ -55,3 +55,14 @@ jobs:
             echo "::warning::weather snapshot failed (see log); the next hourly run retries"
             exit 1
           }
+      # ADR-0011: judge today's and yesterday's issued forecasts against the actuals just
+      # collected; new alerts go to alerts/ on the Hub, and each new incident is a warning.
+      - name: check alerts
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GRIDCAST_STORE: ${{ vars.GRIDCAST_STORE }}
+          GRIDCAST_MODEL_REPO: ${{ vars.GRIDCAST_MODEL_REPO }}
+        run: |
+          set -o pipefail
+          uv run gridcast alert --model "hf:$GRIDCAST_MODEL_REPO" | tee alert.json | tee -a "$GITHUB_STEP_SUMMARY"
+          uv run python -c "import json; [print(f'::warning title=gridcast alert::{p}') for p in json.load(open('alert.json')).get('pages', [])]"
