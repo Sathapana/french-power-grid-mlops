@@ -14,6 +14,12 @@ dependencies = [
     "psycopg[binary]>=3.2",
 ]
 
+[project.optional-dependencies]
+# Public dashboard (HF Space): reads the Hub archive, never trains.
+dashboard = [
+    "streamlit>=1.40",
+]
+
 [project.scripts]
 gridcast = "gridcast.cli:app"
 

@@ -1,6 +1,6 @@
 # ADR-0006: Zero-card hosting
 
-**Status:** accepted (2026-12-09)
+**Status:** accepted (2026-12-09). The Space runs Streamlit only: see ADR-0012.
 
 ## Context
 The project promises 100% free access with **no credit card**. Every free VM big enough for

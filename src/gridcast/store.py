@@ -43,6 +43,17 @@ def read_parquet_tree(store: Store, prefix: str) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
+def read_parquet_trees(store: Store, prefixes: list[str]) -> pd.DataFrame:
+    """``read_parquet_tree`` over several prefixes (one Hub snapshot call)."""
+    if isinstance(store, HubStore):
+        frames = store.read_trees(prefixes) if prefixes else []
+    else:
+        paths = [p for pre in prefixes for p in store.list(pre) if p.endswith(".parquet")]
+        frames = [read_parquet(store, p) for p in sorted(set(paths))]
+    frames = [f for f in frames if f is not None and not f.empty]
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+
+
 def to_parquet_bytes(df: pd.DataFrame) -> bytes:
     buf = io.BytesIO()
     df.to_parquet(buf, index=False, compression="zstd")
@@ -104,12 +115,17 @@ class HubStore:
         return sorted(f for f in files if f.startswith(prefix))
 
     def read_tree(self, prefix: str) -> list[pd.DataFrame]:
+        return self.read_trees([prefix])
+
+    def read_trees(self, prefixes: list[str]) -> list[pd.DataFrame]:
+        """Every Parquet file under any of ``prefixes``, in one snapshot call."""
         local = Path(
             self.api.snapshot_download(
-                self.repo_id, repo_type="dataset", allow_patterns=[f"{prefix}*"]
+                self.repo_id, repo_type="dataset", allow_patterns=[f"{p}*" for p in prefixes]
             )
         )
-        return [pd.read_parquet(p) for p in sorted((local / prefix).rglob("*.parquet"))]
+        paths = sorted({f for p in prefixes for f in (local / p).rglob("*.parquet")})
+        return [pd.read_parquet(f) for f in paths]
 
     def commit(self, files: dict[str, bytes], message: str) -> None:
         from huggingface_hub import CommitOperationAdd

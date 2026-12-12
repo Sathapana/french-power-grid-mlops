@@ -1,0 +1,47 @@
+name: space
+
+# ADR-0012: the public dashboard is a Hugging Face Docker Space built from main. Each push
+# that changes what the Space runs re-stages it (space/Dockerfile, space/README.md,
+# pyproject.toml, uv.lock, src/gridcast, app) as one Hub commit; the Space rebuilds itself.
+# Nothing is deployed until the repository variable GRIDCAST_SPACE (owner/name) is set.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "src/gridcast/**"
+      - "space/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "scripts/deploy_space.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: space
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked --no-default-groups
+      - name: push the Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GRIDCAST_SPACE: ${{ vars.GRIDCAST_SPACE }}
+        run: |
+          set -o pipefail
+          if [ -z "$GRIDCAST_SPACE" ]; then
+            echo "::notice::GRIDCAST_SPACE is not set; nothing deployed" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          test -n "$HF_TOKEN" || { echo "::error::HF_TOKEN secret is not set"; exit 1; }
+          uv run python scripts/deploy_space.py "$GRIDCAST_SPACE" | tee -a "$GITHUB_STEP_SUMMARY"

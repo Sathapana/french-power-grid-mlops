@@ -1,0 +1,112 @@
+"""Dashboard data and page (ADR-0012), on a synthetic archive."""
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from gridcast import dashboard as D
+from gridcast.store import LocalStore, to_parquet_bytes
+from gridcast.timegrid import target_slots
+
+DAY = pd.Timestamp("2026-12-11").date()
+NOW = pd.Timestamp("2026-12-12 10:00", tz="UTC")
+
+
+def forecast(version, issued, level, regions=("FR", "53")):
+    slots = target_slots(DAY)
+    return pd.concat(
+        [
+            slots.assign(
+                region_code=r,
+                target_date=pd.Timestamp(DAY),
+                q05=level - 100.0,
+                q50=level,
+                q95=level + 100.0,
+                model_version=version,
+                issued_at_utc=pd.Timestamp(issued, tz="UTC"),
+            )
+            for r in regions
+        ],
+        ignore_index=True,
+    )
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = LocalStore(tmp_path)
+    ts = target_slots(DAY)["ts_utc"]
+    fr = pd.DataFrame(
+        {
+            "region_code": "FR",
+            "ts_utc": ts,
+            "ingested_at_utc": ts + pd.Timedelta(minutes=20),
+            "consommation": 1000.0,
+            "prevision_j1": 1010.0,
+        }
+    )
+    old = fr.assign(
+        consommation=0.0, ingested_at_utc=fr["ingested_at_utc"] - pd.Timedelta(minutes=5)
+    )
+    reg = fr.drop(columns="prevision_j1").assign(region_code="53", consommation=500.0)
+    s.commit(
+        {
+            "forecasts/date=2026-12-11/prod__a.parquet": to_parquet_bytes(
+                forecast("prod", "2026-12-10 11:40", 1050.0)
+            ),
+            # A re-issue of the same version: only the newest counts.
+            "forecasts/date=2026-12-11/prod__b.parquet": to_parquet_bytes(
+                forecast("prod", "2026-12-10 12:10", 1000.0)
+            ),
+            "forecasts/date=2026-12-11/base__a.parquet": to_parquet_bytes(
+                forecast("base", "2026-12-10 11:40", 1300.0, regions=("FR",))
+            ),
+            "revisions/national_tr/date=2026-12-11/a.parquet": to_parquet_bytes(
+                pd.concat([old, fr])
+            ),
+            "revisions/regional_tr/date=2026-12-11/a.parquet": to_parquet_bytes(reg),
+        },
+        "seed",
+    )
+    return s
+
+
+def test_window_keeps_latest_issue_and_latest_actual(store):
+    w = D.load_window(store, days=3, now=NOW)
+    assert set(w.forecasts.groupby("model_version").size()) == {48, 96}
+    assert (w.forecasts.loc[w.forecasts["model_version"] == "prod", "q50"] == 1000.0).all()
+    assert (w.actuals.loc[w.actuals["region_code"] == "FR", "y"] == 1000.0).all()
+    assert len(w.rte) == 48 and (w.rte["rte_d1_mw"] == 1010.0).all()
+
+
+def test_scores_per_model_region_and_rte(store):
+    s = D.live_scores(D.load_window(store, days=3, now=NOW)).set_index(
+        ["model_version", "region_code"]
+    )
+    assert s.loc[("prod", "FR"), "mae_mw"] == 0 and s.loc[("prod", "FR"), "coverage90"] == 1
+    assert s.loc[("prod", "53"), "mae_mw"] == 500 and s.loc[("prod", "53"), "coverage90"] == 0
+    assert s.loc[("base", "FR"), "mae_mw"] == 300
+    assert s.loc[("RTE prevision_j1", "FR"), "mae_mw"] == 10
+    assert np.isnan(s.loc[("RTE prevision_j1", "FR"), "coverage90"])
+
+
+def test_day_frame_puts_production_first(store):
+    w = D.load_window(store, days=3, now=NOW)
+    assert D.production_version(w.forecasts, "missing") == "prod"  # newest issue wins
+    day = D.day_frame(w, DAY, "FR", "prod")
+    assert {"q05", "q50", "q95", "q50:base", "y", "rte_d1_mw"} <= set(day.columns)
+    assert len(day) == 48
+    assert D.day_frame(w, DAY, "11", "prod").empty
+
+
+def test_page_renders(store, monkeypatch):
+    testing = pytest.importorskip("streamlit.testing.v1")
+    monkeypatch.setenv("GRIDCAST_STORE", f"local:{store.root}")
+    monkeypatch.setenv("GRIDCAST_MODEL_CARD", "no-such-card.json")
+    monkeypatch.setenv("GRIDCAST_DASHBOARD_NOW", str(NOW.tz_localize(None)))
+    app = Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py"
+    at = testing.AppTest.from_file(str(app), default_timeout=60).run()
+    assert not at.exception, at.exception
+    assert any("France" in h.value for h in at.subheader)
+    assert len(at.dataframe) >= 1  # live scores
