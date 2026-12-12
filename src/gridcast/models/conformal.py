@@ -105,3 +105,101 @@ def fit_cqr_by_region(points: pd.DataFrame, window_days: int = 28) -> dict[str, 
         if fit is not None:
             out[str(reg)] = fit
     return out
+
+
+# --- online band tracking (ADR-0013) ----------------------------------------------------
+# The served card freezes its CQR at training time. A correction fitted on autumn days then
+# under-covers in winter: on the 2024-2026 backtest, frozen corrections left 14-23% of
+# region-months below 80% coverage. Online quantile tracking (Angelopoulos, Candès &
+# Tibshirani 2023, the scale-space form of ACI, Gibbs & Candès 2021) moves each side of the
+# band by the running sum of its own misses:
+#
+#     offset_side(D) = eta * sum over issued days k <= D - lag of (miss_side(k) - tail)
+#     q05' = q05 - offset_lo * q50        q95' = q95 + offset_hi * q50
+#
+# miss_side(k) is the share of day k's slots outside that side of the band *as issued*
+# (offset included), so the sum is the whole state: it is rebuilt from the archive at each
+# issue, with no file to keep. lag = 2: day D-2 is the last complete day at D-1 noon.
+
+
+@dataclass(frozen=True)
+class BandTracking:
+    eta: float = 0.02
+    lag_days: int = 2
+    tail: float = TAIL
+
+
+def day_misses(rows: pd.DataFrame) -> pd.DataFrame:
+    """Per region and target date: share of slots below q05 / above q95 (slots with y)."""
+    r = rows.dropna(subset=["y", "q05", "q95"])
+    return (
+        r.assign(
+            miss_lo=(r["y"] < r["q05"]).astype(float), miss_hi=(r["y"] > r["q95"]).astype(float)
+        )
+        .groupby(["region_code", "target_date"])[["miss_lo", "miss_hi"]]
+        .mean()
+        .reset_index()
+    )
+
+
+def tracking_offsets(
+    history: pd.DataFrame, target, cfg: BandTracking
+) -> dict[str, tuple[float, float, int]]:
+    """region -> (offset_lo, offset_hi, days used) for ``target``, from issued history.
+
+    ``history``: issued rows of one card version (region_code, target_date, y, q05, q95).
+    """
+    if history.empty:
+        return {}
+    last = pd.Timestamp(target) - pd.Timedelta(days=cfg.lag_days)
+    m = day_misses(history[history["target_date"] <= last])
+    out = {}
+    for reg, g in m.groupby("region_code"):
+        out[str(reg)] = (
+            cfg.eta * float((g["miss_lo"] - cfg.tail).sum()),
+            cfg.eta * float((g["miss_hi"] - cfg.tail).sum()),
+            len(g),
+        )
+    return out
+
+
+def apply_offsets(q05, q50, q95, offset_lo: float, offset_hi: float):
+    q05, q50, q95 = (np.asarray(x, dtype=float) for x in (q05, q50, q95))
+    return (
+        np.minimum(q05 - offset_lo * q50, q50),
+        np.maximum(q95 + offset_hi * q50, q50),
+    )
+
+
+def track_bands(points: pd.DataFrame, cfg: BandTracking) -> pd.DataFrame:
+    """Replay the online tracking over backtest points (one model, bands already set).
+
+    Day by day per region, exactly as the issuer would: the offsets for D come from days
+    <= D - lag, whose bands were themselves tracked.
+    """
+    out = []
+    for _, g in points.groupby("region_code", sort=False):
+        g = g.sort_values("ts_utc").copy()
+        days = g["target_date"].to_numpy()
+        y, lo, md, hi = (g[c].to_numpy(float) for c in ("y", "q05", "q50", "q95"))
+        new_lo, new_hi = lo.copy(), hi.copy()
+        done: list[tuple[np.datetime64, float, float]] = []  # day, miss_lo, miss_hi
+        used, sum_lo, sum_hi = 0, 0.0, 0.0
+        for d in np.unique(days):
+            last = d - np.timedelta64(cfg.lag_days, "D")
+            while used < len(done) and done[used][0] <= last:
+                sum_lo += done[used][1] - cfg.tail
+                sum_hi += done[used][2] - cfg.tail
+                used += 1
+            i = days == d
+            new_lo[i], new_hi[i] = apply_offsets(
+                lo[i], md[i], hi[i], cfg.eta * sum_lo, cfg.eta * sum_hi
+            )
+            ok = i & np.isfinite(y)
+            if ok.any():
+                done.append(
+                    (d, float((y[ok] < new_lo[ok]).mean()), float((y[ok] > new_hi[ok]).mean()))
+                )
+        g["q05"], g["q95"] = new_lo, new_hi
+        out.append(g)
+    return pd.concat(out, ignore_index=True)

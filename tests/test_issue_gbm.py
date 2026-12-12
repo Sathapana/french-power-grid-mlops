@@ -185,3 +185,31 @@ def test_card_round_trips_with_its_boosters(card):
     pd.testing.assert_frame_equal(
         loaded.forecaster().predict(X[F.FEATURES]), card.forecaster().predict(X[F.FEATURES])
     )
+
+
+def test_band_tracking_widens_the_side_that_missed(store, card):
+    """ADR-0013: offsets come from this version's issued days <= D-2, rebuilt from the archive."""
+    from dataclasses import replace
+
+    from gridcast.timegrid import target_slots
+
+    plain = issue(store, card, TARGET, now=NOW, observations=observations)
+    for day in ("2026-12-08", "2026-12-09"):  # D-2 counts; D-1 is not complete at t0
+        slots = target_slots(pd.Timestamp(day).date())
+        hist = pd.concat(
+            [slots.assign(region_code=r, target_date=pd.Timestamp(day), q05=0.5, q50=1.0, q95=1.0)
+             for r in F.REGIONS], ignore_index=True,
+        )  # fmt: skip
+        hist["model_version"] = card.version
+        store.commit(
+            {f"forecasts/date={day}/{card.version}__20261201T000000Z.parquet":
+             to_parquet_bytes(hist)}, "history",
+        )  # fmt: skip
+    tracked = replace(card, tracking={"eta": 0.02, "lag_days": 2, "tail": 0.05})
+    later = NOW + pd.Timedelta(minutes=1)  # its own file
+    out = issue(store, tracked, TARGET, now=later, force=True, observations=observations)
+    assert out["band_tracking"] == {"days": 1, "fr_offset_lo": -0.001, "fr_offset_hi": 0.019}
+    a, b = read_parquet(store, plain["path"]), read_parquet(store, out["path"])
+    np.testing.assert_allclose(b["q95"], a["q95"] + 0.019 * a["q50"], rtol=1e-9)
+    np.testing.assert_allclose(b["q05"], np.minimum(a["q05"] + 0.001 * a["q50"], a["q50"]))
+    np.testing.assert_allclose(b["q50"], a["q50"])

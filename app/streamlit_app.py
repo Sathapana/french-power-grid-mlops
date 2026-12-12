@@ -28,9 +28,9 @@ st.set_page_config(page_title="gridcast: French load, day-ahead", layout="wide")
 
 
 @st.cache_data(ttl=600, show_spinner="Reading the archive on the Hugging Face Hub…")
-def window(days: int) -> D.Window:
-    now = pd.Timestamp(AS_OF, tz="UTC") if AS_OF else None
-    return D.load_window(open_store(STORE), days=days, now=now)
+def window(store: str, as_of: str | None, days: int) -> D.Window:
+    now = pd.Timestamp(as_of, tz="UTC") if as_of else None
+    return D.load_window(open_store(store), days=days, now=now)
 
 
 @st.cache_data(ttl=3600)
@@ -52,7 +52,7 @@ st.caption(
 
 with st.sidebar:
     days = st.slider("Days of history", 3, 30, 14)
-    win = window(days)
+    win = window(STORE, AS_OF, days)
     prod = D.production_version(win.forecasts, production())
     regions = list(D.REGION_NAMES)
     region = st.selectbox("Region", regions, format_func=lambda r: D.REGION_NAMES[r])
@@ -139,14 +139,40 @@ st.subheader("Alerts")
 if win.alerts.empty:
     st.info("No alert in the window.")
 else:
-    al = win.alerts.copy()
-    al["region"] = al["region_code"].map(D.REGION_NAMES)
+    al = D.alerts_with_labels(win)
     if st.checkbox("Only the selected region", value=False):
         al = al[al["region_code"] == region]
+    st.caption(
+        "Each incident is a GitHub issue; a person labels it with a verdict "
+        "(true_outage, weather_regime, upstream_data_glitch or false_alarm)."
+    )
     st.dataframe(
         al.sort_values("ts_utc", ascending=False)[
-            ["ts_paris", "region", "kind", "severity", "detail", "incident_id", "model_version"]
-        ],
+            [
+                "ts_paris",
+                "region",
+                "kind",
+                "severity",
+                "detail",
+                "incident_id",
+                "verdict",
+                "issue_url",
+            ]
+        ],  # fmt: skip
+        hide_index=True,
+        width="stretch",
+        column_config={"issue_url": st.column_config.LinkColumn("issue", display_text="open")},
+    )
+
+if not win.labels.empty:
+    from gridcast.tracker import precision
+
+    st.subheader("Alert precision (labelled incidents, all time)")
+    st.caption("Target: at most 2 false alarms per 30 days (ADR-0005, ADR-0013).")
+    st.dataframe(
+        precision(win.labels).style.format(
+            {"precision": "{:.0%}", "false_per_30d": "{:.1f}"}, na_rep="-"
+        ),
         hide_index=True,
         width="stretch",
     )

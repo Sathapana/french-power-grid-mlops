@@ -110,3 +110,39 @@ def test_page_renders(store, monkeypatch):
     assert not at.exception, at.exception
     assert any("France" in h.value for h in at.subheader)
     assert len(at.dataframe) >= 1  # live scores
+
+
+def test_alerts_carry_their_issue_and_verdict(store):
+    t = pd.Timestamp("2026-12-11 10:00", tz="UTC")
+    al = pd.DataFrame(
+        [{"alert_id": "a1", "incident_id": "load-20261211T1000Z", "region_code": "53",
+          "kind": "load", "ts_utc": t, "ts_paris": t.tz_convert("Europe/Paris").tz_localize(None),
+          "severity": 1.4, "detail": "above band", "model_version": "prod",
+          "target_date": pd.Timestamp(DAY)}]
+    )  # fmt: skip
+    labels = pd.DataFrame(
+        [{"incident_id": "load-20261211T1000Z", "family": "load", "issue_number": 7,
+          "issue_url": "https://github.com/o/r/issues/7", "state": "closed",
+          "verdict": "weather_regime"}]
+    )  # fmt: skip
+    store.commit(
+        {"alerts/date=2026-12-11/x.parquet": to_parquet_bytes(al),
+         "labels/incidents.parquet": to_parquet_bytes(labels)}, "labels",
+    )  # fmt: skip
+    w = D.load_window(store, days=3, now=NOW)
+    row = D.alerts_with_labels(w).iloc[0]
+    assert row["verdict"] == "weather_regime" and row["region"] == "Bretagne"
+    testing = pytest.importorskip("streamlit.testing.v1")
+    import os
+
+    os.environ["GRIDCAST_STORE"] = f"local:{store.root}"
+    os.environ["GRIDCAST_DASHBOARD_NOW"] = str(NOW.tz_localize(None))
+    os.environ["GRIDCAST_MODEL_CARD"] = "no-such-card.json"
+    try:
+        app = Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py"
+        at = testing.AppTest.from_file(str(app), default_timeout=60).run()
+        assert not at.exception, at.exception
+        assert any("precision" in h.value for h in at.subheader)
+    finally:
+        for k in ("GRIDCAST_STORE", "GRIDCAST_DASHBOARD_NOW", "GRIDCAST_MODEL_CARD"):
+            os.environ.pop(k, None)

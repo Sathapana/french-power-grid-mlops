@@ -1,0 +1,41 @@
+name: labels-sync
+
+# ADR-0013: the verdict labels people put on alert issues (true_outage, weather_regime,
+# upstream_data_glitch, false_alarm) go to labels/incidents.parquet on the Hub, where the
+# alert precision is computed. Runs when an alert issue's labels or state change, and
+# nightly as a backstop. Commits nothing when no label changed.
+on:
+  issues:
+    types: [labeled, unlabeled, closed, reopened]
+  schedule:
+    - cron: "43 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: read
+
+concurrency:
+  group: labels-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.event_name != 'issues' || contains(github.event.issue.labels.*.name, 'gridcast-alert')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked --no-default-groups
+      - name: sync labels to the Hub
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GRIDCAST_STORE: ${{ vars.GRIDCAST_STORE }}
+        run: |
+          set -o pipefail
+          uv run gridcast sync-labels | tee -a "$GITHUB_STEP_SUMMARY"
+          uv run gridcast alert-report | tee -a "$GITHUB_STEP_SUMMARY"

@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  issues: write # ADR-0013: one issue per alert incident
 
 concurrency:
   group: collect
@@ -66,3 +67,19 @@ jobs:
           set -o pipefail
           uv run gridcast alert --model "hf:$GRIDCAST_MODEL_REPO" | tee alert.json | tee -a "$GITHUB_STEP_SUMMARY"
           uv run python -c "import json; [print(f'::warning title=gridcast alert::{p}') for p in json.load(open('alert.json')).get('pages', [])]"
+      # ADR-0013: every incident in alerts/ of the last 3 days has exactly one issue; alerts
+      # that join it later become a comment. Derived from the archive, so the next hourly
+      # run repairs a failed one: a GitHub outage never fails the collector.
+      - name: open issues for alert incidents
+        continue-on-error: true
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GRIDCAST_STORE: ${{ vars.GRIDCAST_STORE }}
+          GRIDCAST_SPACE: ${{ vars.GRIDCAST_SPACE }}
+        run: |
+          set -o pipefail
+          uv run gridcast open-issues | tee -a "$GITHUB_STEP_SUMMARY" || {
+            echo "::warning::opening alert issues failed (see log); the next hourly run retries"
+            exit 1
+          }

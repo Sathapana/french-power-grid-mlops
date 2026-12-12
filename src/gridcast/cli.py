@@ -203,6 +203,32 @@ def alert(
     _echo(jobs.alert(store, model, now))
 
 
+@app.command("open-issues")
+def open_issues(
+    store: StoreOpt = "local:data/archive",
+    space: Annotated[
+        str | None, typer.Option(envvar="GRIDCAST_SPACE", help="Dashboard Space to link.")
+    ] = None,
+) -> None:
+    """Open one GitHub Issue per new alert incident (needs GITHUB_TOKEN, GITHUB_REPOSITORY)."""
+    _echo(jobs.open_issues(store, space))
+
+
+@app.command("sync-labels")
+def sync_labels(store: StoreOpt = "local:data/archive") -> None:
+    """Copy alert issues' verdict labels to labels/incidents.parquet."""
+    _echo(jobs.sync_labels(store))
+
+
+@app.command("alert-report")
+def alert_report(
+    store: StoreOpt = "local:data/archive",
+    by: Annotated[str, typer.Option(help="Period: M (month) or W (week).")] = "M",
+) -> None:
+    """Alert precision and false alarms per 30 days, from the labels."""
+    _echo(jobs.alert_report(store, by))
+
+
 @app.command()
 def golden(
     build: Annotated[bool, typer.Option(help="Re-cut fixtures from the warehouse.")] = False,

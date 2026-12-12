@@ -99,3 +99,36 @@ def test_coherent_base_forecasts_are_left_alone():
         out.sort_values(["region_code", "ts_utc"])["q50"],
         day.sort_values(["region_code", "ts_utc"])["q50"],
     )
+
+
+def test_tracking_replay_matches_the_issuer_rule():
+    """track_bands (backtest) and tracking_offsets (issuer) are the same recursion."""
+    from gridcast.models.conformal import BandTracking, apply_offsets, track_bands, tracking_offsets
+
+    rng = np.random.default_rng(3)
+    days = pd.date_range("2026-01-01", periods=20)
+    ts = pd.date_range("2026-01-01", periods=20 * 48, freq="30min", tz="UTC")
+    pts = pd.DataFrame(
+        {
+            "region_code": "FR",
+            "ts_utc": ts,
+            "target_date": np.repeat(days, 48),
+            "y": 100 + rng.normal(0, 8, len(ts)),
+            "q05": 90.0,
+            "q50": 100.0,
+            "q95": 110.0,
+        }
+    )
+    cfg = BandTracking(eta=0.05)
+    replay = track_bands(pts, cfg)
+    issued = []
+    for d in days:
+        hist = pd.concat(issued) if issued else pd.DataFrame(columns=pts.columns)
+        off = tracking_offsets(hist, d, cfg).get("FR", (0.0, 0.0, 0))
+        day = pts[pts["target_date"] == d].copy()
+        day["q05"], day["q95"] = apply_offsets(day["q05"], day["q50"], day["q95"], *off[:2])
+        issued.append(day)
+    live = pd.concat(issued)
+    np.testing.assert_allclose(replay["q05"], live["q05"])
+    np.testing.assert_allclose(replay["q95"], live["q95"])
+    assert not np.allclose(replay["q95"], 110.0)  # it moved

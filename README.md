@@ -26,6 +26,11 @@ Weekend 8 done: a Streamlit dashboard on a Hugging Face Docker Space shows each 
 band, median, actuals and RTE for any of the 13 series, plus live scores and the alert log.
 It reads the Hub only and deploys from `main`
 ([ADR-0012](docs/adr/0012-public-dashboard-space.md)).
+Level 3, weekend 9 done: every alert incident opens a GitHub Issue. Its verdict label
+(`true_outage`, `weather_regime`, `upstream_data_glitch`, `false_alarm`) syncs to the Hub,
+where alert precision is computed. The served band now tracks its own misses online, which
+cuts region-months below 80% coverage from 14% to 2.4% on the backtest
+([ADR-0013](docs/adr/0013-alert-labels-and-band-tracking.md)).
 
 ## Why the collector comes first
 
@@ -156,6 +161,8 @@ uv run gridcast train-gbm                      # production boosters + frozen ca
 uv run gridcast golden-gbm                     # served-LightGBM replays, 13 series (--build re-cuts)
 uv run gridcast alert --model data/model/lgbm/model.json   # judge today's/yesterday's forecasts
 uv run pytest -m warehouse                     # live feature rebuild == dbt mart
+uv run python scripts/band_tracking.py         # frozen vs rolling vs tracked bands (ADR-0013)
+uv run gridcast alert-report --store hf:<you>/fr-grid-archive   # alert precision from labels
 
 # Dashboard (reads the Hub archive; GRIDCAST_STORE=local:data/archive for a local one)
 uv run --extra dashboard streamlit run app/streamlit_app.py
@@ -210,7 +217,7 @@ src/gridcast/   ingest/ (odre, normalize, revision_log, collect, backfill, holid
                 eval/ (metrics, backtest, gbm_backtest, golden, gbm_golden),
                 features.py (day-ahead features), live_features.py (the same rows from the Hub),
                 forecast.py (the one forecast path), issue.py, alerts.py (rule), monitor.py
-                (hourly alert job), hub.py (model card),
+                (hourly alert job), tracker.py (alert issues, labels, precision), hub.py (model card),
                 serve/api.py (FastAPI), dashboard.py (dashboard data), timegrid.py, holidays.py,
                 store.py, pg.py, jobs.py, cli.py
 app/            streamlit_app.py (public dashboard)

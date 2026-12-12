@@ -18,3 +18,4 @@ data.gouv.fr and Open-Meteo APIs. Where they conflict with `docs/framing-dossier
 | [0010](0010-calibration-reconciliation-serving.md) | Rolling CQR bands per region, WLS reconciliation (France = sum of regions), LightGBM served live from the Hub archive; 0.87 × RTE MAE, 88% coverage |
 | [0011](0011-regional-alerting-and-golden-replays.md) | Hourly `gridcast alert` on 13 series, alerts grouped into incidents (3.2/30 days on the backtest), golden replays of the served LightGBM incl. Storm Ciarán |
 | [0012](0012-public-dashboard-space.md) | Public Streamlit dashboard on an HF Docker Space: reads the Hub only, live-track scores, deployed from `main` once `GRIDCAST_SPACE` is set |
+| [0013](0013-alert-labels-and-band-tracking.md) | One GitHub Issue per alert incident, verdict labels synced to the Hub for precision; online quantile tracking of the served band (η 0.02) |

@@ -20,6 +20,7 @@ import pandas as pd
 
 from gridcast.forecast import as_of_series, forecast_day
 from gridcast.hub import GbmCard, ModelCard
+from gridcast.models.conformal import apply_offsets, tracking_offsets
 from gridcast.store import Store, read_parquet, read_parquet_tree, to_parquet_bytes
 from gridcast.timegrid import PARIS, issue_time
 
@@ -106,6 +107,21 @@ def _gbm_forecast(store: Store, card: GbmCard, target: date, t0: pd.Timestamp, o
     for reg, idx in out.groupby("region_code").groups.items():
         lo, hi = corr[reg].apply(*(out.loc[idx, q] for q in ("q05", "q50", "q95")))
         out.loc[idx, "q05"], out.loc[idx, "q95"] = lo, hi
+    tracking = {}
+    cfg = card.band_tracking()
+    if cfg is not None:
+        history = issued_history(store, card.version, target - timedelta(days=cfg.lag_days))
+        if not history.empty:
+            history = history.merge(
+                load.rename(columns={"consumption_mw": "y"}), on=["region_code", "ts_utc"]
+            )
+        tracking = tracking_offsets(history, target, cfg)
+        for reg, idx in out.groupby("region_code").groups.items():
+            off_lo, off_hi, _ = tracking.get(reg, (0.0, 0.0, 0))
+            lo, hi = apply_offsets(
+                *(out.loc[idx, q] for q in ("q05", "q50", "q95")), off_lo, off_hi
+            )
+            out.loc[idx, "q05"], out.loc[idx, "q95"] = lo, hi
     last_known = load.groupby("region_code")["ts_utc"].max().reindex(card.regions)
     out["target_date"] = pd.Timestamp(target)
     out["issue_at_utc"] = t0
@@ -115,7 +131,30 @@ def _gbm_forecast(store: Store, card: GbmCard, target: date, t0: pd.Timestamp, o
         "weather_snapshot": snap_path,
         "obs_last_utc": str(obs["ts_utc"].max()),
     }
+    if cfg is not None:
+        fr = tracking.get("FR", (0.0, 0.0, 0))
+        meta["band_tracking"] = {
+            "days": fr[2],
+            "fr_offset_lo": round(fr[0], 4),
+            "fr_offset_hi": round(fr[1], 4),
+        }
     return out, meta
+
+
+def issued_history(store: Store, version: str, last: date, days: int = 400) -> pd.DataFrame:
+    """The latest issued file of ``version`` for each target date up to ``last``."""
+    first = last - timedelta(days=days)
+    paths = {}
+    for p in store.list("forecasts/"):
+        parts = p.split("/")
+        if len(parts) != 3 or not parts[2].startswith(f"{version}__"):
+            continue
+        d = pd.Timestamp(parts[1].removeprefix("date=")).date()
+        if first <= d <= last:
+            paths[d] = max(paths.get(d, p), p)  # stamps sort in time order
+    frames = [read_parquet(store, p) for _, p in sorted(paths.items())]
+    frames = [f for f in frames if f is not None and not f.empty]
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
 def issue(

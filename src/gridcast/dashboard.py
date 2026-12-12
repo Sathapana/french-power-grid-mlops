@@ -16,14 +16,14 @@ ingestion date, and the collector re-reads 7 days, so a few extra days cover eve
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
 
 from gridcast.live_features import as_of_load
-from gridcast.store import Store, read_parquet_trees
+from gridcast.store import Store, read_parquet, read_parquet_trees
 from gridcast.timegrid import PARIS
 
 REGION_NAMES = {
@@ -51,6 +51,7 @@ class Window:
     rte: pd.DataFrame  # ts_utc, rte_d1_mw (France)
     alerts: pd.DataFrame
     now: pd.Timestamp
+    labels: pd.DataFrame = field(default_factory=pd.DataFrame)  # one row per alert issue
 
 
 def _dates(first: date, last: date) -> list[date]:
@@ -88,7 +89,22 @@ def load_window(store: Store, days: int = 14, now: pd.Timestamp | None = None) -
         ts = pd.DatetimeIndex(r["ts_utc"])
         r = r[(ts.minute % 30 == 0)]
         rte = r[["ts_utc"]].assign(rte_d1_mw=r["prevision_j1"].astype(float).to_numpy())
-    return Window(latest_per_version(fc), actuals, rte.reset_index(drop=True), al, now)
+    labels = read_parquet(store, "labels/incidents.parquet")  # tracker.LABELS_PATH
+    if labels is None:
+        labels = pd.DataFrame()
+    return Window(latest_per_version(fc), actuals, rte.reset_index(drop=True), al, now, labels)
+
+
+def alerts_with_labels(win: Window) -> pd.DataFrame:
+    """The window's alerts with their issue link and verdict, where one exists."""
+    al = win.alerts.copy()
+    if al.empty:
+        return al
+    al["region"] = al["region_code"].map(REGION_NAMES)
+    if win.labels.empty:
+        return al.assign(verdict=None, issue_url=None)
+    lab = win.labels[["incident_id", "verdict", "issue_url"]]
+    return al.merge(lab, on="incident_id", how="left")
 
 
 def production_version(fc: pd.DataFrame, preferred: str | None = None) -> str | None:

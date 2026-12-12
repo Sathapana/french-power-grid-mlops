@@ -188,12 +188,13 @@ def train_gbm(backtest_dir=None, out_dir="data/model/lgbm", train_end=None):
     training fit.
     """
     import json
+    from dataclasses import asdict
 
     from gridcast import features as F
     from gridcast import pg
     from gridcast.eval.gbm_backtest import GbmBacktestConfig
     from gridcast.hub import GbmCard
-    from gridcast.models.conformal import fit_cqr_by_region
+    from gridcast.models.conformal import BandTracking, fit_cqr_by_region
     from gridcast.models.gbm import DEFAULT_PARAMS, QuantileGBM
     from gridcast.models.reconcile import fit_projection, reconcile_frame
 
@@ -241,6 +242,7 @@ def train_gbm(backtest_dir=None, out_dir="data/model/lgbm", train_end=None):
         reconcile=method,
         projection=P.tolist(),
         cqr={r: [c.c_lo, c.c_hi, c.n] for r, c in cqr.items()},
+        tracking=asdict(BandTracking()),
         calib_window=f"{rec['target_date'].min():%Y-%m-%d}..{last:%Y-%m-%d}",
         backtest={
             "id": summary["backtest_id"],
@@ -283,6 +285,33 @@ def alert(store_uri, model_source=None, now=None):
         now = pd.Timestamp(now)
         now = now.tz_localize("UTC") if now.tzinfo is None else now.tz_convert("UTC")
     return monitor.run(open_store(store_uri), version, now)
+
+
+def open_issues(store_uri, space=None):
+    """One GitHub Issue per alert incident of the last days (ADR-0013)."""
+    from gridcast import tracker
+    from gridcast.store import open_store
+
+    return tracker.open_issues(open_store(store_uri), tracker.GitHub(), space=space)
+
+
+def sync_labels(store_uri):
+    """Copy the verdict labels of alert issues to labels/incidents.parquet (ADR-0013)."""
+    from gridcast import tracker
+    from gridcast.store import open_store
+
+    return tracker.sync_labels(open_store(store_uri), tracker.GitHub())
+
+
+def alert_report(store_uri, by="M"):
+    """Alert precision and false alarms per 30 days from the synced labels."""
+    from gridcast import tracker
+    from gridcast.store import open_store, read_parquet
+
+    labels = read_parquet(open_store(store_uri), tracker.LABELS_PATH)
+    if labels is None or labels.empty:
+        return []
+    return tracker.precision(labels, by).to_dict("records")
 
 
 def golden(build=False, keys=None, workers=4):

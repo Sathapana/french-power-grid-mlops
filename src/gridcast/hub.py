@@ -75,6 +75,8 @@ class GbmCard:
     calib_window: str
     backtest: dict
     created_at_utc: str
+    # ADR-0013: online band tracking at issue time (eta, lag_days, tail); None = frozen CQR.
+    tracking: dict | None = None
     root: str = ""  # local folder holding model.json and lgbm/; not serialized
 
     BOOSTER_DIR = "lgbm"
@@ -86,6 +88,11 @@ class GbmCard:
 
     def corrections(self) -> dict[str, CQR]:
         return {r: CQR(float(v[0]), float(v[1]), int(v[2])) for r, v in self.cqr.items()}
+
+    def band_tracking(self):
+        from gridcast.models.conformal import BandTracking
+
+        return BandTracking(**self.tracking) if self.tracking else None
 
     def booster_files(self) -> list[str]:
         from gridcast.models.gbm import QuantileGBM
