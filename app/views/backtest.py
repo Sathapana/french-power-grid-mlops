@@ -1,4 +1,4 @@
-"""Backtest page: the walk-forward backtest behind the production model (ADR-0007, ADR-0010).
+"""Backtest page: the walk-forward backtest of the serving setup (ADR-0007, ADR-0010, ADR-0017).
 
 Every model's forecasts for every day from February 2024 to November 2026, made as they
 would have been at D-1 11:00 UTC: refit every 3 months on data known then, with the weather
@@ -20,7 +20,7 @@ from gridcast.store import open_store
 
 STORE = os.environ.get("GRIDCAST_STORE", "hf:SathapanaC/fr-grid-archive")
 NAMES = {
-    "lgbm_wls_cqr": "LightGBM, WLS-reconciled, CQR band (production)",
+    "lgbm_wls_cqr": "LightGBM, WLS-reconciled, CQR band",
     "lgbm_global_cqr": "LightGBM global, CQR band",
     "lgbm_global": "LightGBM global, raw quantiles",
     "lgbm_national": "LightGBM trained on France only",
@@ -64,7 +64,9 @@ st.caption(
     f"Backtest `{summary.get('backtest_id', '?')}`: {cfg.get('start', '?')} to "
     f"{cfg.get('end', '?')}, issued as at D-1 11:00 UTC, refit every "
     f"{cfg.get('refit_months', '?')} months, weather: {cfg.get('weather', '?')}. "
-    "Actuals are RTE's consolidated data. Nothing here was seen by the model in advance."
+    "Actuals are RTE's consolidated data. Nothing here was seen by the model in advance. "
+    "The LightGBM models use the current feature set (23 features since ADR-0017); the "
+    "model issuing live forecasts changes only through the 28-day shadow gate (ADR-0015)."
 )
 
 first = points["target_date"].min().date()
@@ -175,7 +177,7 @@ else:
 st.altair_chart(chart.properties(height=400), width="stretch")
 st.caption(
     f"Shaded: the 90% band of {NAMES.get(band, band)}. Red triangles: alerts the live rule "
-    "raises on the production model (below)."
+    "raises on the WLS-reconciled LightGBM model (below)."
 )
 
 st.subheader("Anomalies the live alert rule would have raised")
@@ -185,7 +187,7 @@ if incidents.empty:
 else:
     n_days = (last - first).days + 1
     st.caption(
-        f"The hourly alert rule (ADR-0005, ADR-0011) replayed on the production model "
+        f"The hourly alert rule (ADR-0005, ADR-0011) replayed on the WLS-reconciled LightGBM model "
         f"over every series and day: {int(incidents['alerts'].sum())} alerts in "
         f"{len(incidents)} incidents, {len(incidents) / n_days * 30:.1f} per 30 days. "
         "An alert is 2 consecutive slots outside the 90% band by at least one band width; "
