@@ -189,6 +189,7 @@ uv run gridcast alert-report --store hf:<you>/fr-grid-archive   # alert precisio
 uv run --extra dashboard streamlit run app/streamlit_app.py   # live track + backtest pages
 uv run gridcast publish-backtest --store hf:<you>/fr-grid-archive  # backtest for the app
 uv run gridcast publish-supply-replay --store hf:<you>/fr-grid-archive  # needs Postgres
+uv run gridcast seed-supply-history --store hf:<you>/fr-grid-archive    # once; needs Postgres
 uv run gridcast site --store hf:<you>/fr-grid-archive --model hf:<you>/fr-grid-model  # static page
 
 # Issue a forecast into a local archive, then serve it

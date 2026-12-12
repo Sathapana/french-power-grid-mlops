@@ -26,7 +26,7 @@ import pandas as pd
 
 from gridcast import alerts
 from gridcast.issue import REGIONAL_REVISIONS, REVISIONS, latest_forecast
-from gridcast.store import Store, read_parquet_tree, to_parquet_bytes
+from gridcast.store import Store, read_parquet, read_parquet_tree, to_parquet_bytes
 from gridcast.timegrid import PARIS
 
 ALERTS = "alerts/"
@@ -135,11 +135,31 @@ def assign_incidents(new: pd.DataFrame, known: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(out)
 
 
-def supply_alerts(national: pd.DataFrame, now: pd.Timestamp, targets: list[date]) -> pd.DataFrame:
-    """ADR-0014: nuclear output far below what availability and residual demand imply."""
+def supply_history(store: Store) -> list[pd.DataFrame]:
+    """Consolidated national history for the supply detector, best first: the months
+    `gridcast reconcile` archived, then the warehouse seed (``gridcast seed-supply-history``)."""
+    from gridcast import supply
+
+    months = read_parquet_tree(store, supply.CONSOLIDATED)
+    seed = read_parquet(store, supply.HISTORY)
+    return [x for x in (months, seed) if x is not None and not x.empty]
+
+
+def supply_alerts(
+    national: pd.DataFrame,
+    now: pd.Timestamp,
+    targets: list[date],
+    history: list[pd.DataFrame] | None = None,
+) -> pd.DataFrame:
+    """ADR-0014: nuclear output far below what availability and residual demand imply.
+
+    ``history``: consolidated national frames scored before the tr log (``supply_history``).
+    """
     from gridcast import supply
 
     grid = supply.latest_values(national, now)
+    if history:
+        grid = supply.with_history(grid, history, now)
     rows = []
     for a in supply.detect(grid, days=targets):
         target = a.ts_utc.tz_convert(PARIS).date()
@@ -189,7 +209,7 @@ def run(store: Store, production_version: str | None, now: pd.Timestamp | None =
         used[str(d)] = str(fc["model_version"].iloc[0])
         found.append(evaluate_forecast(fc, actual, now))
     if not national.empty and "nucleaire" in national:
-        found.append(supply_alerts(national, now, targets))
+        found.append(supply_alerts(national, now, targets, supply_history(store)))
     found = [f for f in found if not f.empty]
     known = known_alerts(store, [*targets, targets[0] - timedelta(days=1)])
     new = pd.concat(found, ignore_index=True) if found else pd.DataFrame()

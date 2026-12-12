@@ -46,6 +46,12 @@ REFIT_DAYS = 1  # daily: the score must not depend on where history starts
 AVAIL_SLOTS = 7 * 48
 SCALE_DAYS = 56
 NEEDED_DAYS = 130  # fit 28 d + availability 7 d + 56 d of weekday scale, with margin
+# The live job scores on a year of history, not NEEDED_DAYS: the 56-day scale skips
+# unscored days (24 Dec - 2 Jan, holidays), and a short history leaves early January's
+# scale half-filled (ADR-0014, correction). Consolidated history comes first:
+HISTORY = "history/national_supply.parquet"  # seed: COLUMNS, from the warehouse
+CONSOLIDATED = "consolidated/national_cons_def/"  # months archived by `gridcast reconcile`
+HISTORY_DAYS = 400
 COLUMNS = ["ts_utc", "consumption_mw", "nuclear_mw", "wind_mw", "solar_mw"]
 TR_NAMES = {
     "consommation": "consumption_mw",
@@ -166,3 +172,28 @@ def latest_values(revisions: pd.DataFrame, now: pd.Timestamp) -> pd.DataFrame:
         r = r[r["region_code"] == "FR"]
     r = r.sort_values(["ts_utc", "ingested_at_utc"]).drop_duplicates("ts_utc", keep="last")
     return r.rename(columns=TR_NAMES).reindex(columns=COLUMNS)
+
+
+def with_history(
+    live: pd.DataFrame, history: list[pd.DataFrame], now: pd.Timestamp
+) -> pd.DataFrame:
+    """``live`` (``COLUMNS``, from tr) behind consolidated ``history`` frames.
+
+    Each history frame is either ``COLUMNS`` (the seed) or a normalized cons-def export
+    (French column names). For a slot in several, the first frame listed wins, then tr.
+    Only the last ``HISTORY_DAYS`` before ``now`` are kept.
+    """
+    frames = []
+    for h in history:
+        if h is None or h.empty:
+            continue
+        h = h.rename(columns=TR_NAMES)
+        if "region_code" in h:
+            h = h[h["region_code"] == "FR"]
+        frames.append(h.reindex(columns=COLUMNS))
+    frames.append(live.reindex(columns=COLUMNS))
+    out = pd.concat(frames, ignore_index=True).dropna(subset=["nuclear_mw"])
+    out["ts_utc"] = pd.to_datetime(out["ts_utc"], utc=True)
+    out = out.drop_duplicates("ts_utc", keep="first")
+    out = out[(out["ts_utc"] > now - pd.Timedelta(days=HISTORY_DAYS)) & (out["ts_utc"] <= now)]
+    return out.sort_values("ts_utc").reset_index(drop=True)

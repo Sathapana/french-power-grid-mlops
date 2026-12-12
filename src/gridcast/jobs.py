@@ -394,6 +394,40 @@ def publish_backtest(store_uri, backtest_dir=None):
     return {"backtest_id": run, "bytes": {k: len(v) for k, v in files.items()}}
 
 
+def seed_supply_history(store_uri, days=None):
+    """Publish the consolidated national history the live supply detector scores on.
+
+    From the warehouse (``int_grid_latest``), the last ``supply.HISTORY_DAYS`` up to the last
+    slot ODRE has consolidated; the tr log takes over from there (ADR-0014, correction).
+    Months that `gridcast reconcile` archives later take precedence over this seed.
+    """
+    import httpx
+    import psycopg
+
+    from gridcast import consolidation, pg, supply
+    from gridcast.store import open_store, to_parquet_bytes
+
+    http = httpx.Client(timeout=60, headers={"User-Agent": "gridcast/0.1"})
+    until = consolidation.consolidated_until(http)
+    since = until - pd.Timedelta(days=days or supply.HISTORY_DAYS)
+    with psycopg.connect(pg.dsn_from_env()) as conn:
+        rows = conn.execute(
+            f"select {', '.join(supply.COLUMNS)} from intermediate.int_grid_latest "
+            "where region_code = 'FR' and ts_utc > %s and ts_utc <= %s order by ts_utc",
+            (since.to_pydatetime(), until.to_pydatetime()),
+        ).fetchall()
+    grid = pd.DataFrame(rows, columns=supply.COLUMNS)
+    for c in supply.COLUMNS[1:]:
+        grid[c] = grid[c].astype("float32")
+    grid["ts_utc"] = pd.to_datetime(grid["ts_utc"], utc=True)
+    open_store(store_uri).commit(
+        {supply.HISTORY: to_parquet_bytes(grid)},
+        f"seed supply history to {until:%Y-%m-%d %H:%M}Z",
+    )
+    return {"rows": len(grid), "first_utc": str(grid["ts_utc"].min()),
+            "last_utc": str(grid["ts_utc"].max())}  # fmt: skip
+
+
 def publish_supply_replay(store_uri, first="2022-01-01", last=None):
     """Replay the nuclear supply detector over the warehouse's history for the dashboard.
 

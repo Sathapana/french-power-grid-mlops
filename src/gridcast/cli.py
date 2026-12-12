@@ -170,6 +170,15 @@ def publish_backtest(
 
 
 @app.command()
+def seed_supply_history(
+    store: StoreOpt = "local:data/archive",
+    days: Annotated[int | None, typer.Option(help="Days of history (default 400).")] = None,
+) -> None:
+    """Seed the live supply detector's consolidated history (needs Postgres; ADR-0014)."""
+    _echo(jobs.seed_supply_history(store, days))
+
+
+@app.command()
 def publish_supply_replay(
     store: StoreOpt = "local:data/archive",
     first: Annotated[str, typer.Option(help="First Paris day scored.")] = "2022-01-01",

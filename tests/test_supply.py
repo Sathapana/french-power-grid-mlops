@@ -115,3 +115,46 @@ def test_replay_over_history_finds_the_outages_as_one_incident(tmp_path, monkeyp
     at = testing.AppTest.from_file(str(page), default_timeout=60).run()
     # No load backtest in this archive: the page says so and stops before the supply part.
     assert not at.exception and at.info
+
+
+def test_live_scores_on_consolidated_history_like_the_replay(tmp_path):
+    from gridcast.store import LocalStore, to_parquet_bytes
+
+    grid = pd.read_parquet(supply_golden.FIXTURES / "outages_2022_03_14.parquet")
+    grid["ts_utc"] = pd.to_datetime(grid["ts_utc"], utc=True)
+    now = pd.Timestamp("2022-03-14 23:00", tz="UTC")
+    cut = pd.Timestamp("2022-02-20 23:00", tz="UTC")  # tr starts here, like Sept 2026
+    seed, recent = grid[grid["ts_utc"] < cut], grid[grid["ts_utc"] >= cut]
+    # The tr log: French column names, one revision per slot, ingested 20 min after.
+    tr = recent.rename(columns={v: k for k, v in supply.TR_NAMES.items()}).assign(
+        region_code="FR", ingested_at_utc=recent["ts_utc"] + pd.Timedelta(minutes=20)
+    )
+    # One consolidated month archived by `reconcile`, overlapping the seed: it wins.
+    month = seed[seed["ts_utc"] >= "2022-01-31 23:00"]
+    month = month.rename(columns={v: k for k, v in supply.TR_NAMES.items()}).assign(
+        region_code="FR", nature="Données consolidées"
+    )
+    store = LocalStore(tmp_path)
+    store.commit(
+        {supply.HISTORY: to_parquet_bytes(seed.assign(nuclear_mw=seed["nuclear_mw"] + 1)),
+         f"{supply.CONSOLIDATED}month=2022-02.parquet": to_parquet_bytes(month)},
+        "history",
+    )  # fmt: skip
+    history = monitor.supply_history(store)
+    assert len(history) == 2 and "nucleaire" in history[0]  # the reconciled month comes first
+
+    merged = supply.with_history(supply.latest_values(tr, now), history, now)
+    feb = merged[merged["ts_utc"] >= "2022-01-31 23:00"].iloc[0]
+    assert feb["nuclear_mw"] == month["nucleaire"].iloc[0]  # month beats the (+1) seed
+    jan = merged[merged["ts_utc"] < "2022-01-31 23:00"]
+    assert (
+        jan["nuclear_mw"].to_numpy()
+        == seed.loc[seed["ts_utc"] < "2022-01-31 23:00", "nuclear_mw"].to_numpy() + 1
+    ).all()  # noqa: E501
+
+    live = monitor.supply_alerts(tr, now, [date(2022, 3, 14)], [month.assign(), seed])
+    full = supply.detect(grid[grid["ts_utc"] <= now], days=[date(2022, 3, 14)])
+    assert len(live) == len(full) == 1
+    assert live.loc[0, "detail"] == full[0].detail  # same z, same shortfall
+    alone = monitor.supply_alerts(tr, now, [date(2022, 3, 14)])
+    assert alone.empty  # 3 weeks of tr alone cannot score at all

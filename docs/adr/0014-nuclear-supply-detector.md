@@ -98,8 +98,25 @@ days that are not scored (24 Dec - 2 Jan, holidays), so with only `NEEDED_DAYS` 
 history the scale for early January is half-filled. 3 January 2022 then scores −4.2; from
 7 months of history or more it scores −4.0. The other 18 days are the same either way.
 
-**Consequence for the live job:** the tr log holds about 100 days. In early January, its
-scale rests on fewer weekdays than the replay's, so live scores there are noisier. Seed
-the live job from consolidated history, or widen its window, before the first January in
-production (open).
+**Consequence for the live job, fixed the same day:** the tr log starts on 1 September
+2026 (about 100 days), so the live job scored from 18 November only. Even then, its z
+differed from the replay's by up to 0.7, and early January would have been worse.
+
+The live job now scores on 400 days. Consolidated history comes first, and tr covers the
+slots after it:
+- the months `gridcast reconcile` archives (`consolidated/national_cons_def/`, ADR-0016);
+- then a seed, `history/national_supply.parquet`, written once by `gridcast
+  seed-supply-history` from the warehouse up to the last consolidated slot (31 August 2026
+  21:45 UTC, the slot before the tr log starts). It holds 19,198 slots.
+
+**Checked on the Hub:**
+- Live z from 18 November to 9 December matches the replay exactly: largest gap 0.00,
+  where it was 0.71 on tr alone.
+- The live job can now score from 4 February 2026.
+- The hourly check takes about 4 s more (reading the seed, then scoring).
+- A test splits the 2022 outages into history and tr. The live path gives the same alert
+  as scoring the whole series, while tr alone cannot score.
+
+As `reconcile` archives each month and the tr log grows, the seed matters less and less.
+
 
