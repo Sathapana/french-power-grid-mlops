@@ -37,7 +37,9 @@ WEATHER_SNAPSHOTS = "weather/openmeteo_live/"
 SNAPSHOT_MAX_AGE = pd.Timedelta(hours=36)
 GBM_REQUIRED = ["lag_48h_r", "lag_168h_r", "lag_336h_r", "temp", "temp_lag_168h", "temp_mean_d2"]
 LAG_INTERP_COLS = ("lag_48h_r", "lag_168h_r", "lag_336h_r", "temp_lag_168h")
-MAX_INTERP_LAG_SLOTS = 2
+# Hourly observations become half-hour slots, so one missing hour leaves 3 empty slots
+# (the hour and the two half-hours either side): fill up to that, refuse anything longer.
+MAX_INTERP_LAG_SLOTS = 3
 COLUMNS = [
     "region_code", "target_date", "ts_utc", "ts_paris", "q05", "q50", "q95",
     "model", "model_version", "issue_at_utc", "data_as_of_utc", "issued_at_utc",

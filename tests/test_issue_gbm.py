@@ -1,6 +1,6 @@
 """The LightGBM issuer on a synthetic archive: 13 series, honest inputs, coherent output."""
 
-from datetime import date
+from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
@@ -294,6 +294,40 @@ def test_interpolates_two_consecutive_missing_lag_slots(tmp_path, card):
     out = issue(s, card, TARGET, now=NOW, observations=observations)
     df = read_parquet(s, out["path"])
     assert len(df) == 13 * 48
+
+
+def test_one_missing_observation_hour_is_filled_two_are_refused(tmp_path, card):
+    # 13 Dec 2026: Marignane (the only station for region 93) had no reading at 10:00 UTC
+    # a week before the target, which left temp_lag_168h with 3 empty half-hour slots.
+    st = stations()
+    marignane = st.loc[st["region_code"] == "93", "station_id"].astype(str).tolist()
+    week_before = pd.Timestamp(TARGET - timedelta(days=7), tz="UTC") + pd.Timedelta(hours=10)
+
+    def missing(hours):
+        gap = [week_before + pd.Timedelta(hours=h) for h in range(hours)]
+
+        def obs(start, end):
+            o = observations(start, end)
+            drop = o["station_id"].astype(str).isin(marignane) & o["ts_utc"].isin(gap)
+            return o[~drop]
+
+        return obs
+
+    nat, reg = revisions()
+    seed = {
+        "revisions/national_tr/date=a/r.parquet": to_parquet_bytes(nat),
+        "revisions/regional_tr/date=a/r.parquet": to_parquet_bytes(reg),
+        SNAP: to_parquet_bytes(hourly_temps("2026-12-09", 72)),
+    }
+    s = LocalStore(tmp_path / "obs1")
+    s.commit(seed, "seed")
+    out = issue(s, card, TARGET, now=NOW, observations=missing(1))
+    assert len(read_parquet(s, out["path"])) == 13 * 48
+
+    s2 = LocalStore(tmp_path / "obs2")
+    s2.commit(seed, "seed")
+    with pytest.raises(ValueError, match=r"temp_lag_168h.*93"):
+        issue(s2, card, TARGET, now=NOW, observations=missing(2))
 
 
 def test_refuses_stale_and_flatline_inputs_and_lists_weather_once(tmp_path, card, monkeypatch):
