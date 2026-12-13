@@ -43,11 +43,56 @@ def drop_stale_gridcast() -> None:
 
 drop_stale_gridcast()
 
-st.set_page_config(page_title="gridcast: French load, day-ahead", layout="wide")
-page = st.navigation(
-    [
-        st.Page("views/live.py", title="Live track", default=True),
-        st.Page("views/backtest.py", title="Backtest 2024-2026"),
-    ]
+st.set_page_config(
+    page_title="gridcast: French Power Grid Forecasting & MLOps",
+    page_icon=":material/bolt:",
+    layout="wide",
 )
+
+REPO_URL = "https://github.com/Sathapana/french-power-grid-mlops"
+ARCHIVE_URL = "https://huggingface.co/datasets/SathapanaC/fr-grid-archive"
+MODEL_URL = "https://huggingface.co/SathapanaC/fr-grid-model"
+SPACE_URL = "https://sathapanac-gridcast.static.hf.space"
+
+page = st.navigation(
+    {
+        "Overview": [
+            st.Page(
+                "views/abstract.py",
+                title="Abstract & Overview",
+                icon=":material/home:",
+                default=True,
+            ),
+        ],
+        "Dashboard": [
+            st.Page("views/live.py", title="Live Track", icon=":material/monitoring:"),
+            st.Page("views/backtest.py", title="Backtest 2024-2026", icon=":material/history:"),
+        ],
+        "Technical Deep Dive": [
+            st.Page(
+                "views/methodology.py",
+                title="Methodology & Architecture",
+                icon=":material/architecture:",
+            ),
+            st.Page(
+                "views/state_of_art.py",
+                title="State of the Art & References",
+                icon=":material/menu_book:",
+            ),
+        ],
+    }
+)
+
+with st.sidebar:
+    st.markdown("### ⚡ gridcast")
+    st.caption(
+        "Day-ahead probabilistic electricity demand forecasting and anomaly detection "
+        "for France and its 12 mainland regions."
+    )
+    st.caption(
+        f"[GitHub]({REPO_URL}) · [HF Archive]({ARCHIVE_URL}) · "
+        f"[Model Card]({MODEL_URL}) · [Static Space]({SPACE_URL})"
+    )
+    st.divider()
+
 page.run()

@@ -105,8 +105,8 @@ def test_page_renders(store, monkeypatch):
     monkeypatch.setenv("GRIDCAST_STORE", f"local:{store.root}")
     monkeypatch.setenv("GRIDCAST_MODEL_CARD", "no-such-card.json")
     monkeypatch.setenv("GRIDCAST_DASHBOARD_NOW", str(NOW.tz_localize(None)))
-    app = Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py"
-    at = testing.AppTest.from_file(str(app), default_timeout=60).run()
+    page = Path(__file__).resolve().parents[1] / "app" / "views" / "live.py"
+    at = testing.AppTest.from_file(str(page), default_timeout=60).run()
     assert not at.exception, at.exception
     assert any("France" in h.value for h in at.subheader)
     assert any("production model." in c.value for c in at.caption)
@@ -141,8 +141,8 @@ def test_alerts_carry_their_issue_and_verdict(store):
     os.environ["GRIDCAST_DASHBOARD_NOW"] = str(NOW.tz_localize(None))
     os.environ["GRIDCAST_MODEL_CARD"] = "no-such-card.json"
     try:
-        app = Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py"
-        at = testing.AppTest.from_file(str(app), default_timeout=60).run()
+        page = Path(__file__).resolve().parents[1] / "app" / "views" / "live.py"
+        at = testing.AppTest.from_file(str(page), default_timeout=60).run()
         assert not at.exception, at.exception
         assert any("precision" in h.value for h in at.subheader)
     finally:
@@ -320,3 +320,42 @@ def test_backtest_view_filters_france_by_exact_region_token():
         .map(lambda s: target_name in [p.strip() for p in s.split(",")])
     )
     assert incidents.loc[mask, "regions"].tolist() == ["France", "France, Bretagne"]
+
+
+def test_router_navigation_structure():
+    import ast
+
+    src = (Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py").read_text(
+        encoding="utf-8"
+    )
+    tree = ast.parse(src)
+    nav_calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "navigation"
+    ]
+    assert len(nav_calls) == 1
+    groups_node = nav_calls[0].args[0]
+    assert isinstance(groups_node, ast.Dict)
+    groups = {}
+    defaults = []
+    for k_node, v_node in zip(groups_node.keys, groups_node.values, strict=True):
+        group_name = ast.literal_eval(k_node)
+        assert isinstance(v_node, ast.List)
+        pages = []
+        for page_call in v_node.elts:
+            assert isinstance(page_call, ast.Call)
+            path = ast.literal_eval(page_call.args[0])
+            pages.append(path)
+            for kw in page_call.keywords:
+                if kw.arg == "default" and ast.literal_eval(kw.value) is True:
+                    defaults.append(path)
+        groups[group_name] = pages
+    assert groups == {
+        "Overview": ["views/abstract.py"],
+        "Dashboard": ["views/live.py", "views/backtest.py"],
+        "Technical Deep Dive": ["views/methodology.py", "views/state_of_art.py"],
+    }
+    assert defaults == ["views/abstract.py"]

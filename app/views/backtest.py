@@ -78,6 +78,42 @@ st.caption(
     "The LightGBM models use the current feature set (23 features since ADR-0017); the "
     "model issuing live forecasts changes only through the 28-day shadow gate (ADR-0015)."
 )
+st.info(
+    "**What you are looking at:** Before trusting a model in production, we replay nearly three "
+    "years of history (February 2024 – November 2026) under strict real-world rules: every day at "
+    "noon Paris time, each model predicts the next day using only past demand and the **weather "
+    "forecast actually issued at the time**, refitting every 3 months. Browse any region or date "
+    "range, click an anomaly row to inspect extreme events, or scroll down to explore unexplained "
+    "drops in French nuclear output (2022–2026).",
+    icon=":material/info:",
+)
+with st.expander("How to read these charts & metrics"):
+    st.markdown(
+        """
+- **Walk-forward backtest (no hindsight):** Models never see future demand or future weather
+  observations. Actuals here are RTE's **consolidated** measurements (finalised ~3 months after
+  real time), unlike the Live Track's provisional (`tr`) feed.
+- **Models compared:**
+  - *LightGBM, WLS-reconciled, CQR band (production)* — our flagship model combining weather-aware
+    gradient boosting, hierarchical reconciliation (so the 12 regions sum consistently to France),
+    and conformal calibration for honest uncertainty intervals.
+  - *RTE day-ahead (`prevision_j1`)* — France's grid operator's own official day-ahead forecast
+    (national benchmark).
+  - *MSTL* — our weather-free statistical baseline; *Same slot last week* — naive persistence.
+- **Megawatts (MW), MAE, MAPE & 90% coverage:** 1,000 MW = 1 GW (roughly one nuclear reactor).
+  **MAE** is the average absolute miss in MW (lower is better); **MAPE** is the average percentage
+  miss. **90% coverage** is the share of 30-minute slots where actual demand landed inside the
+  shaded `q05`–`q95` prediction band (target: **87%–93%**).
+- **Stress regimes & load anomalies:** Cold snaps, storms (e.g. Storm Ciarán), public holidays,
+  and Daylight Saving Time (DST) transitions are the toughest stress regimes for grid forecasting.
+  Red triangles mark slots where actual demand broke far outside the 90% band for 2 consecutive
+  slots.
+- **Nuclear supply detector (bottom section):** Estimates expected nuclear output from reactors
+  online and residual demand (consumption minus wind and solar). Large negative z-scores
+  (`z <= -4.5` over 6 hours on weekdays) flag unexplained shortfalls such as national strikes,
+  river-temperature curtailments, or sudden reactor shutdowns.
+        """
+    )
 
 first = points["target_date"].min().date()
 last = points["target_date"].max().date()
@@ -107,6 +143,11 @@ end = min(end, start + timedelta(days=30))
 sel = here[(here["target_date"].dt.date >= start) & (here["target_date"].dt.date <= end)]
 
 st.subheader(f"{D.REGION_NAMES[region]}, {start} to {end}")
+st.caption(
+    "Solid grey line: actual consolidated demand. Dashed coloured lines: day-ahead median "
+    "forecasts of the selected models. Shaded corridor: 90% prediction band (`q05`–`q95`) of the "
+    "band model chosen in the sidebar."
+)
 x = alt.X("ts_paris:T", title="Paris time")
 b = sel[sel["model"] == band]
 area = (
@@ -189,6 +230,36 @@ st.caption(
     f"Shaded: the 90% band of {NAMES.get(band, band)}. Red triangles: alerts the live rule "
     "raises on the WLS-reconciled LightGBM model (below)."
 )
+b_judged = b.dropna(subset=["y", "q50"])
+if len(b_judged):
+    b_mae = (b_judged["y"] - b_judged["q50"]).abs().mean()
+    b_inside = ((b_judged["y"] >= b_judged["q05"]) & (b_judged["y"] <= b_judged["q95"])).mean()
+    n_hits = len(hit) if len(al) else 0
+    m1, m2, m3 = st.columns(3)
+    m1.metric(
+        "Band model MAE (window)",
+        f"{b_mae:,.0f} MW",
+        help=(
+            f"Mean Absolute Error of {NAMES.get(band, band)} over the currently displayed dates "
+            "and region. Lower is better."
+        ),
+    )
+    m2.metric(
+        "Inside the 90% band",
+        f"{b_inside:.1%}",
+        help=(
+            "Share of 30-minute slots in the displayed window where actual demand fell inside the "
+            "shaded 90% prediction band (q05–q95). Target: 87%–93%."
+        ),
+    )
+    m3.metric(
+        "Production alerts in window",
+        f"{n_hits}",
+        help=(
+            "Number of 30-minute slots in this region and date range flagged by the live alert "
+            "rule (2 consecutive slots outside the 90% band by at least one band width)."
+        ),
+    )
 
 st.subheader("Anomalies the live alert rule would have raised")
 incidents = D.incident_list(al)
@@ -272,6 +343,11 @@ def scores(p: pd.DataFrame) -> pd.DataFrame:
 
 
 fmt = {"mae_mw": "{:,.0f}", "mape_pct": "{:.2f}", "coverage90": "{:.1%}"}
+st.caption(
+    "Side-by-side model accuracy for the selected region: compare the zoomed-in date window "
+    "(left) against the full multi-year backtest (right). Models are sorted from lowest to "
+    "highest MAE."
+)
 c1, c2 = st.columns(2)
 with c1:
     st.markdown("**These days**")
@@ -281,6 +357,11 @@ with c2:
     st.dataframe(scores(here).style.format(fmt, na_rep="-"), width="stretch")
 
 st.subheader("Month by month")
+st.caption(
+    "How forecast error (top) and 90% band calibration (bottom) behave across seasonal stress "
+    "regimes. Winter heating peaks naturally carry higher MW error than mild summer months, while "
+    "a well-calibrated uncertainty band should stay near the dashed 87%–93% target year-round."
+)
 m = monthly(STORE, RUN, region)
 m = m[m["model"].isin(shown or models)].assign(model=lambda d: d["model"].map(NAMES))
 color = alt.Color("model:N", title=None, legend=alt.Legend(orient="bottom"))
@@ -323,6 +404,14 @@ sup = D.supply_incident_list(sup_alerts)
 if sup.empty or sup_scores.empty:
     st.info("No nuclear supply replay has been published (`gridcast publish-supply-replay`).")
     st.stop()
+st.info(
+    "**Why a separate supply detector?** Demand alerts catch unexpected consumption surges or "
+    "drops, but they do not reveal when France's nuclear fleet suddenly under-produces. This "
+    "detector models expected nuclear generation from online reactor capacity and residual demand "
+    "(consumption minus wind and solar), flagging weekday shortfalls that stand out from normal "
+    "operations — such as strikes, summer river-temperature limits, or rapid reactor shutdowns.",
+    icon=":material/bolt:",
+)
 st.caption(
     f"The hourly supply detector (ADR-0014, `{sup_meta.get('version')}`) replayed on "
     f"weekdays from {sup_meta.get('first')} to {sup_meta.get('last')}: "
@@ -381,6 +470,11 @@ st.markdown(
     f"**{inc['first_day']:%d %b %Y}"
     + (f" - {inc['last_day']:%d %b %Y}" if inc["last_day"] != inc["first_day"] else "")
     + f"**: {inc['cause']}"
+)
+st.caption(
+    "Top chart: actual French nuclear generation (solid grey) vs. expected output given reactor "
+    "availability and residual demand (dashed blue). Bottom chart: 6-hour rolling shortfall "
+    "z-score — crossing below the dashed red line triggers a supply alert."
 )
 # One time axis for both charts, over the whole window.
 xs = alt.X(
