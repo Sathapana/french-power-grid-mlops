@@ -30,6 +30,20 @@ NAMES = {
     "persistence_168h": "Same slot last week",
     "calendar_band": "Calendar band",
 }
+# A model keeps its colour whatever else is shown; the actual is always neutral grey.
+ACTUAL = "#8c8c8c"
+COLOURS = {
+    "lgbm_wls_cqr": "#4c78a8",
+    "mstl": "#f58518",
+    "rte_d1": "#54a24b",
+    "lgbm_global_cqr": "#b279a2",
+    "lgbm_global": "#72b7b2",
+    "lgbm_national": "#eeca3b",
+    "lgbm_bottom_up": "#9d755d",
+    "persistence_168h": "#ff9da6",
+    "calendar_band": "#bab0ac",
+}
+OURS = "lgbm_wls_cqr"
 
 
 # The run latest.json names, checked every 10 minutes: the caches below are keyed on it, so
@@ -63,57 +77,20 @@ def supply_replay(store: str) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
     return D.load_supply_replay(open_store(store))
 
 
-st.title("Backtest: two years and ten months, every model, every day")
+st.title("Backtest: every day from February 2024 to November 2026, replayed")
+st.markdown(
+    "A forecast is easy to make look good on clean history. Here each day was forecast as it "
+    "would have been at the time: issued the day before, from the data published by then, "
+    "with the weather *forecast* of the day rather than the weather that followed, and "
+    "models refitted every 3 months on what was known. Then each forecast is scored against "
+    "what France actually drew, next to RTE's own day-ahead forecast."
+)
 RUN = latest_run(STORE)
 points, summary = backtest(STORE, RUN)
 if points.empty:
     st.info("No backtest has been published to the archive yet (`gridcast publish-backtest`).")
     st.stop()
 cfg = summary.get("config", {})
-st.caption(
-    f"Backtest `{summary.get('backtest_id', '?')}`: {cfg.get('start', '?')} to "
-    f"{cfg.get('end', '?')}, issued as at D-1 11:00 UTC, refit every "
-    f"{cfg.get('refit_months', '?')} months, weather: {cfg.get('weather', '?')}. "
-    "Actuals are RTE's consolidated data. Nothing here was seen by the model in advance. "
-    "The LightGBM models use the current feature set (23 features since ADR-0017); the "
-    "model issuing live forecasts changes only through the 28-day shadow gate (ADR-0015)."
-)
-st.info(
-    "**What you are looking at:** Before trusting a model in production, we replay nearly three "
-    "years of history (February 2024 – November 2026) under strict real-world rules: every day at "
-    "noon Paris time, each model predicts the next day using only past demand and the **weather "
-    "forecast actually issued at the time**, refitting every 3 months. Browse any region or date "
-    "range, click an anomaly row to inspect extreme events, or scroll down to explore unexplained "
-    "drops in French nuclear output (2022–2026).",
-    icon=":material/info:",
-)
-with st.expander("How to read these charts & metrics"):
-    st.markdown(
-        """
-- **Walk-forward backtest (no hindsight):** Models never see future demand or future weather
-  observations. Actuals here are RTE's **consolidated** measurements (finalised ~3 months after
-  real time), unlike the Live Track's provisional (`tr`) feed.
-- **Models compared:**
-  - *LightGBM, WLS-reconciled, CQR band (production)* — our flagship model combining weather-aware
-    gradient boosting, hierarchical reconciliation (so the 12 regions sum consistently to France),
-    and conformal calibration for honest uncertainty intervals.
-  - *RTE day-ahead (`prevision_j1`)* — France's grid operator's own official day-ahead forecast
-    (national benchmark).
-  - *MSTL* — our weather-free statistical baseline; *Same slot last week* — naive persistence.
-- **Megawatts (MW), MAE, MAPE & 90% coverage:** 1,000 MW = 1 GW (roughly one nuclear reactor).
-  **MAE** is the average absolute miss in MW (lower is better); **MAPE** is the average percentage
-  miss. **90% coverage** is the share of 30-minute slots where actual demand landed inside the
-  shaded `q05`–`q95` prediction band (target: **87%–93%**).
-- **Stress regimes & load anomalies:** Cold snaps, storms (e.g. Storm Ciarán), public holidays,
-  and Daylight Saving Time (DST) transitions are the toughest stress regimes for grid forecasting.
-  Red triangles mark slots where actual demand broke far outside the 90% band for 2 consecutive
-  slots.
-- **Nuclear supply detector (bottom section):** Estimates expected nuclear output from reactors
-  online and residual demand (consumption minus wind and solar). Large negative z-scores
-  (`z <= -4.5` over 6 hours on weekdays) flag unexplained shortfalls such as national strikes,
-  river-temperature curtailments, or sudden reactor shutdowns.
-        """
-    )
 
 first = points["target_date"].min().date()
 last = points["target_date"].max().date()
@@ -131,6 +108,7 @@ with st.sidebar:
     order = {m: k for k, m in enumerate(NAMES)}
     models = sorted(set(here["model"].unique()), key=lambda m: order.get(m, 99))
     banded = [m for m in models if here.loc[here["model"] == m, "q05"].notna().any()]
+    st.markdown("**Close-up**")
     band = st.selectbox("Band of", banded, format_func=lambda m: NAMES.get(m, m))
     default = [m for m in ("lgbm_wls_cqr", "mstl", "rte_d1") if m in models]
     shown = st.multiselect(
@@ -141,18 +119,235 @@ with st.sidebar:
 start, end = (span[0], span[-1]) if isinstance(span, tuple) and span else (last, last)
 end = min(end, start + timedelta(days=30))
 sel = here[(here["target_date"].dt.date >= start) & (here["target_date"].dt.date <= end)]
+name = D.REGION_NAMES[region]
 
-st.subheader(f"{D.REGION_NAMES[region]}, {start} to {end}")
+
+def mw(x: float) -> str:
+    return f"{x:,.0f} MW"
+
+
+def scores(p: pd.DataFrame) -> pd.DataFrame:
+    p = p.dropna(subset=["y", "q50"])
+    err = (p["y"] - p["q50"]).abs()
+    inside = ((p["y"] >= p["q05"]) & (p["y"] <= p["q95"])).astype(float)
+    p = p.assign(err=err, ape=err / p["y"] * 100, inside=inside.where(p["q05"].notna()))
+    out = p.groupby("model", observed=True).agg(
+        days=("target_date", "nunique"),
+        mae_mw=("err", "mean"),
+        mape_pct=("ape", "mean"),
+        coverage90=("inside", "mean"),
+    )
+    return out.astype({"coverage90": float}).sort_values("mae_mw")
+
+
+fmt = {"mae_mw": "{:,.0f}", "mape_pct": "{:.2f}", "coverage90": "{:.1%}"}
+cols = {
+    "mae_mw": "mean miss (MW)",
+    "mape_pct": "mean miss (%)",
+    "coverage90": "inside 90% band",
+}
+whole = scores(here)
+n_days = here["target_date"].nunique()
+# The yardstick: RTE's own forecast where it exists (France), else the Level 1 baseline.
+ref = "rte_d1" if "rte_d1" in models else "mstl" if "mstl" in models else None
+ref_label = {"rte_d1": "RTE's own forecast", "mstl": "the MSTL baseline"}.get(ref, "")
+has = OURS in whole.index and ref in whole.index
+if has:
+    ours, theirs = whole.loc[OURS], whole.loc[ref]
+    ratio = ours["mae_mw"] / theirs["mae_mw"]
+    lead = (
+        f"{1 - ratio:.0%} smaller errors than {ref_label}"
+        if ratio < 1
+        else f"errors {ratio:.2f}× those of {ref_label}"
+    )
+    st.subheader(f"{name}: {lead}, over {n_days:,} days")
+    text = (
+        f"The reconciled LightGBM missed by **{mw(ours['mae_mw'])}** per half-hour on average; "
+        f"{ref_label} missed by **{mw(theirs['mae_mw'])}**"
+    )
+    if ref == "rte_d1" and "mstl" in whole.index:
+        text += f", and the MSTL baseline by {mw(whole.loc['mstl', 'mae_mw'])}"
+    text += "."
+    if pd.notna(ours["coverage90"]):
+        text += (
+            f" **{ours['coverage90']:.1%}** of half-hours fell inside its 90% band (target 87-93%)."
+        )
+    st.markdown(text)
+elif OURS in whole.index:
+    ours = whole.loc[OURS]
+    st.subheader(f"{name}: {mw(ours['mae_mw'])} mean miss per half-hour, over {n_days:,} days")
+    text = (
+        "That is the reconciled LightGBM's average miss. This archive holds RTE's day-ahead "
+        "forecast for France only, so the region has no outside yardstick here."
+    )
+    if pd.notna(ours["coverage90"]):
+        text += (
+            f" **{ours['coverage90']:.1%}** of half-hours fell inside its 90% band (target 87-93%)."
+        )
+    st.markdown(text)
+else:
+    st.subheader(f"{name}: {n_days:,} days replayed")
+
+bars = whole.reset_index(names="model").assign(label=lambda d: d["model"].map(NAMES))
+bars["role"] = bars["model"].map({OURS: "ours", ref: "yardstick"}).fillna("other")
+bar = (
+    alt.Chart(bars)
+    .mark_bar(cornerRadiusEnd=4, height=18)
+    .encode(
+        x=alt.X("mae_mw:Q", title="Mean miss per half-hour (MW), whole backtest"),
+        # whole is sorted best first: keep that order, and the full model names.
+        y=alt.Y("label:N", title=None, sort=list(bars["label"]), axis=alt.Axis(labelLimit=320)),
+        color=alt.Color(
+            "role:N",
+            legend=None,
+            scale=alt.Scale(
+                domain=["ours", "yardstick", "other"],
+                range=[COLOURS[OURS], COLOURS.get(ref, ACTUAL), "#bab0ac"],
+            ),
+        ),
+        opacity=alt.condition(alt.datum.role == "other", alt.value(0.55), alt.value(1.0)),
+        tooltip=[
+            alt.Tooltip("label:N", title="model"),
+            alt.Tooltip("mae_mw:Q", title="mean miss (MW)", format=",.0f"),
+            alt.Tooltip("mape_pct:Q", title="mean miss (%)", format=".2f"),
+            alt.Tooltip("coverage90:Q", title="inside 90% band", format=".1%"),
+        ],
+    )
+)
+labels = bar.mark_text(align="left", dx=4).encode(
+    text=alt.Text("mae_mw:Q", format=",.0f"), color=alt.value("#8c8c8c"), opacity=alt.value(1)
+)
+st.altair_chart((bar + labels).properties(height=28 * len(bars) + 60), width="stretch")
+with st.expander("The scores as a table"):
+    st.dataframe(
+        whole.rename(index=NAMES).style.format(fmt, na_rep="-"),
+        width="stretch",
+        column_config=cols,
+    )
+with st.expander("How to read these charts & metrics"):
+    st.markdown(
+        """
+- **Walk-forward backtest (no hindsight):** Models never see future demand or future weather
+  observations. Actuals here are RTE's **consolidated** measurements (finalised ~3 months after
+  real time), unlike the Live Track's provisional (`tr`) feed.
+- **Models compared:**
+  - *LightGBM, WLS-reconciled, CQR band* — the 23-feature setup on the shadow track,
+    combining weather-aware gradient boosting, hierarchical reconciliation (so the 12 regions
+    sum consistently to France), and conformal calibration for honest uncertainty intervals.
+  - *RTE day-ahead (`prevision_j1`)* — France's grid operator's own official day-ahead forecast
+    (national benchmark).
+  - *MSTL* — our weather-free statistical baseline; *Same slot last week* — naive persistence.
+- **Megawatts (MW), MAE, MAPE & 90% coverage:** 1,000 MW = 1 GW (roughly one nuclear reactor).
+  **MAE** is the average absolute miss in MW (lower is better); **MAPE** is the average percentage
+  miss. **90% coverage** is the share of 30-minute slots where actual demand landed inside the
+  shaded `q05`–`q95` prediction band (target: **87%–93%**).
+- **Stress regimes & load anomalies:** Cold snaps, storms (e.g. Storm Ciarán), public holidays,
+  and Daylight Saving Time (DST) transitions are the toughest stress regimes for grid forecasting.
+  Red triangles mark slots where actual demand broke far outside the 90% band for 2 consecutive
+  slots.
+- **Nuclear supply detector (bottom section):** Estimates expected nuclear output from reactors
+  online and residual demand (consumption minus wind and solar). Large negative z-scores
+  (`z <= -4.5` over 6 hours on weekdays) flag unexplained shortfalls such as national strikes,
+  river-temperature curtailments, or sudden reactor shutdowns.
+        """
+    )
+with st.expander("How this backtest was run"):
+    st.markdown(
+        f"Backtest `{summary.get('backtest_id', '?')}`: {cfg.get('start', '?')} to "
+        f"{cfg.get('end', '?')}, issued as at D-1 11:00 UTC, refit every "
+        f"{cfg.get('refit_months', '?')} months, weather: {cfg.get('weather', '?')}. "
+        "Actuals are RTE's consolidated data. Nothing here was seen by the model in advance.\n\n"
+        "The LightGBM models use the current feature set (23 features since ADR-0017). The "
+        "model issuing live forecasts changes only through the 28-day shadow gate "
+        "(ADR-0015), so the live track can lag the best model here. The reconciled LightGBM "
+        "makes one quantile model per region, reconciles the medians so the regions add up "
+        "to France (WLS), and calibrates each region's band on its own recent errors (CQR)."
+    )
+
+st.divider()
+m_all = monthly(STORE, RUN, region)
+piv = m_all.pivot_table(index="month", columns="model", values="mae_mw", aggfunc="first")
+if OURS in piv and ref in piv:
+    both = piv[[OURS, ref]].dropna()
+    ahead = int((both[OURS] < both[ref]).sum())
+    st.subheader(
+        f"Month by month: ahead of {'RTE' if ref == 'rte_d1' else 'MSTL'} "
+        f"in {ahead} of {len(both)} months"
+    )
+    worst = piv[OURS].idxmax()
+    msg = f"Its hardest month was {worst:%B %Y}, at {mw(piv.loc[worst, OURS])}."
+    cov_ours = m_all[m_all["model"] == OURS]["coverage90"].dropna()
+    if len(cov_ours):
+        on = int(cov_ours.between(0.87, 0.93).sum())
+        msg += f" Its band landed inside the 87-93% target in {on} of {len(cov_ours)} months."
+    st.markdown(msg)
+else:
+    st.subheader("Month by month")
+st.caption(
+    "How forecast error (top) and 90% band calibration (bottom) behave across seasonal stress "
+    "regimes. Winter heating peaks naturally carry higher MW error than mild summer months, while "
+    "a well-calibrated uncertainty band should stay near the dashed 87%–93% target year-round."
+)
+m = m_all[m_all["model"].isin(shown or models)]
+in_view = [mod for mod in NAMES if mod in set(m["model"])]
+color = alt.Color(
+    "label:N",
+    title=None,
+    legend=alt.Legend(orient="bottom", labelLimit=320),
+    scale=alt.Scale(
+        domain=[NAMES[mod] for mod in in_view], range=[COLOURS[mod] for mod in in_view]
+    ),
+)
+m = m.assign(label=lambda d: d["model"].map(NAMES))
+mae = (
+    alt.Chart(m)
+    .mark_line(point=True)
+    .encode(
+        x=alt.X("month:T", title=None),
+        y=alt.Y("mae_mw:Q", title="Mean miss (MW)"),
+        color=color,
+        tooltip=["month:T", "label:N", alt.Tooltip("mae_mw:Q", format=",.0f")],
+    )
+)
+st.altair_chart(mae.properties(height=280), width="stretch")
+cov = m.dropna(subset=["coverage90"])
+if len(cov):
+    target = pd.DataFrame({"y": [0.87, 0.93]})
+    rule = alt.Chart(target).mark_rule(strokeDash=[3, 3], color=ACTUAL).encode(y="y:Q")
+    chart = (
+        alt.Chart(cov)
+        .mark_line(point=True)
+        .encode(
+            x=alt.X("month:T", title=None),
+            y=alt.Y(
+                "coverage90:Q",
+                title="Inside the 90% band",
+                axis=alt.Axis(format="%"),
+                scale=alt.Scale(zero=False),
+            ),  # fmt: skip
+            color=color,
+            tooltip=["month:T", "label:N", alt.Tooltip("coverage90:Q", format=".1%")],
+        )
+    )
+    st.altair_chart((chart + rule).properties(height=240), width="stretch")
+    st.caption(
+        "Dashed: the 87-93% target for a 90% band (ADR-0010). RTE and the other point "
+        "forecasts have no band. The models shown follow the sidebar's medians."
+    )
+
+st.divider()
+st.subheader(f"Close-up: {name}, {start} to {end}")
 st.caption(
     "Solid grey line: actual consolidated demand. Dashed coloured lines: day-ahead median "
     "forecasts of the selected models. Shaded corridor: 90% prediction band (`q05`–`q95`) of the "
-    "band model chosen in the sidebar."
+    "band model chosen in the sidebar. Pick the days, the band and the medians in the sidebar, "
+    "or select an anomaly below to jump to it."
 )
 x = alt.X("ts_paris:T", title="Paris time")
 b = sel[sel["model"] == band]
 area = (
     alt.Chart(b)
-    .mark_area(opacity=0.25)
+    .mark_area(opacity=0.25, color=COLOURS.get(band, ACTUAL))
     .encode(x=x, y=alt.Y("q05:Q", title="MW", scale=alt.Scale(zero=False)), y2="q95:Q")
 )
 actual = b if len(b) else sel.drop_duplicates("ts_utc")
@@ -177,23 +372,12 @@ line = (
         color=alt.Color(
             "series:N",
             title=None,
-            legend=alt.Legend(orient="bottom"),
+            legend=alt.Legend(orient="bottom", labelLimit=320),
             # The actual is always the same neutral grey, never a model's colour.
             scale=alt.Scale(
                 domain=["actual", *[NAMES.get(m, m) for m in shown]],
-                range=[
-                    "#8c8c8c",
-                    "#4c78a8",
-                    "#f58518",
-                    "#54a24b",
-                    "#b279a2",
-                    "#e45756",
-                    "#72b7b2",
-                    "#eeca3b",
-                    "#9d755d",
-                    "#ff9da6",
-                ],
-            ),  # fmt: skip
+                range=[ACTUAL, *[COLOURS.get(m, "#bab0ac") for m in shown]],
+            ),
         ),
         strokeDash=alt.condition(
             alt.datum.series == "actual", alt.value([1, 0]), alt.value([4, 3])
@@ -230,51 +414,29 @@ st.caption(
     f"Shaded: the 90% band of {NAMES.get(band, band)}. Red triangles: alerts the live rule "
     "raises on the WLS-reconciled LightGBM model (below)."
 )
-b_judged = b.dropna(subset=["y", "q50"])
-if len(b_judged):
-    b_mae = (b_judged["y"] - b_judged["q50"]).abs().mean()
-    b_inside = ((b_judged["y"] >= b_judged["q05"]) & (b_judged["y"] <= b_judged["q95"])).mean()
-    n_hits = len(hit) if len(al) else 0
-    m1, m2, m3 = st.columns(3)
-    m1.metric(
-        "Band model MAE (window)",
-        f"{b_mae:,.0f} MW",
-        help=(
-            f"Mean Absolute Error of {NAMES.get(band, band)} over the currently displayed dates "
-            "and region. Lower is better."
-        ),
-    )
-    m2.metric(
-        "Inside the 90% band",
-        f"{b_inside:.1%}",
-        help=(
-            "Share of 30-minute slots in the displayed window where actual demand fell inside the "
-            "shaded 90% prediction band (q05–q95). Target: 87%–93%."
-        ),
-    )
-    m3.metric(
-        "Production alerts in window",
-        f"{n_hits}",
-        help=(
-            "Number of 30-minute slots in this region and date range flagged by the live alert "
-            "rule (2 consecutive slots outside the 90% band by at least one band width)."
-        ),
-    )
 
-st.subheader("Anomalies the live alert rule would have raised")
+st.markdown("**Scores over these days**")
+st.dataframe(scores(sel).rename(index=NAMES).style.format(fmt, na_rep="-"), width="stretch",
+             column_config=cols)  # fmt: skip
+
+st.divider()
 incidents = D.incident_list(al)
 if incidents.empty:
+    st.subheader("Anomalies the live alert rule would have raised")
     st.info("No incident list was published with this backtest.")
 else:
-    n_days = (last - first).days + 1
-    st.caption(
-        f"The hourly alert rule (ADR-0005, ADR-0011) replayed on the WLS-reconciled LightGBM model "
-        f"over every series and day: {int(incidents['alerts'].sum())} alerts in "
-        f"{len(incidents)} incidents, {len(incidents) / n_days * 30:.1f} per 30 days. "
-        "An alert is 2 consecutive slots outside the 90% band by at least one band width; "
-        "alerts within 2 h of each other, in any region, are one incident. Not all are "
-        "false alarms: some are real events, and some are data. **Select a row** to show "
-        "that day above, in the region hit hardest."
+    span_days = (last - first).days + 1
+    st.subheader(
+        f"Anomalies: {len(incidents)} incidents the live alert rule would have raised, "
+        f"{len(incidents) / span_days * 30:.1f} per 30 days"
+    )
+    st.markdown(
+        "When the actual stays outside the 90% band for 2 half-hours in a row, by at least "
+        "one band width, the live rule raises an alert (ADR-0005, ADR-0011). Replayed on the "
+        f"reconciled LightGBM over all 13 series, that gives {int(incidents['alerts'].sum())} "
+        "alerts; alerts within 2 h of each other, in any region, are one incident. Not all are "
+        "false alarms: some are real events, and some are data. **Select a row** to see that "
+        "day in the close-up above, in the region hit hardest."
     )
     if st.toggle(f"Only incidents in {D.REGION_NAMES[region]}", value=False):
         target_name = D.REGION_NAMES[region]
@@ -327,90 +489,22 @@ else:
     )
 
 
-def scores(p: pd.DataFrame) -> pd.DataFrame:
-    p = p.dropna(subset=["y", "q50"])
-    err = (p["y"] - p["q50"]).abs()
-    inside = ((p["y"] >= p["q05"]) & (p["y"] <= p["q95"])).astype(float)
-    p = p.assign(err=err, ape=err / p["y"] * 100, inside=inside.where(p["q05"].notna()))
-    out = p.groupby("model", observed=True).agg(
-        days=("target_date", "nunique"),
-        mae_mw=("err", "mean"),
-        mape_pct=("ape", "mean"),
-        coverage90=("inside", "mean"),
-    )
-    out.index = [NAMES.get(m, m) for m in out.index]
-    return out.astype({"coverage90": float}).sort_values("mae_mw")
-
-
-fmt = {"mae_mw": "{:,.0f}", "mape_pct": "{:.2f}", "coverage90": "{:.1%}"}
-st.caption(
-    "Side-by-side model accuracy for the selected region: compare the zoomed-in date window "
-    "(left) against the full multi-year backtest (right). Models are sorted from lowest to "
-    "highest MAE."
-)
-c1, c2 = st.columns(2)
-with c1:
-    st.markdown("**These days**")
-    st.dataframe(scores(sel).style.format(fmt, na_rep="-"), width="stretch")
-with c2:
-    st.markdown("**The whole backtest**")
-    st.dataframe(scores(here).style.format(fmt, na_rep="-"), width="stretch")
-
-st.subheader("Month by month")
-st.caption(
-    "How forecast error (top) and 90% band calibration (bottom) behave across seasonal stress "
-    "regimes. Winter heating peaks naturally carry higher MW error than mild summer months, while "
-    "a well-calibrated uncertainty band should stay near the dashed 87%–93% target year-round."
-)
-m = monthly(STORE, RUN, region)
-m = m[m["model"].isin(shown or models)].assign(model=lambda d: d["model"].map(NAMES))
-color = alt.Color("model:N", title=None, legend=alt.Legend(orient="bottom"))
-mae = (
-    alt.Chart(m)
-    .mark_line(point=True)
-    .encode(
-        x=alt.X("month:T", title=None),
-        y=alt.Y("mae_mw:Q", title="MAE (MW)"),
-        color=color,
-        tooltip=["month:T", "model:N", alt.Tooltip("mae_mw:Q", format=",.0f")],
-    )
-)
-st.altair_chart(mae.properties(height=280), width="stretch")
-cov = m.dropna(subset=["coverage90"])
-if len(cov):
-    rule = alt.Chart(pd.DataFrame({"y": [0.87, 0.93]})).mark_rule(strokeDash=[3, 3]).encode(y="y:Q")
-    chart = (
-        alt.Chart(cov)
-        .mark_line(point=True)
-        .encode(
-            x=alt.X("month:T", title=None),
-            y=alt.Y(
-                "coverage90:Q",
-                title="Inside the 90% band",
-                axis=alt.Axis(format="%"),
-                scale=alt.Scale(zero=False),
-            ),  # fmt: skip
-            color=color,
-            tooltip=["month:T", "model:N", alt.Tooltip("coverage90:Q", format=".1%")],
-        )
-    )
-    st.altair_chart((chart + rule).properties(height=240), width="stretch")
-    st.caption("Dashed: the 87-93% target for a 90% band (ADR-0010).")
-
 st.divider()
-st.subheader("Nuclear supply: unexplained drops in nuclear output")
 sup_alerts, sup_scores, sup_meta = supply_replay(STORE)
 sup = D.supply_incident_list(sup_alerts)
 if sup.empty or sup_scores.empty:
+    st.subheader("Nuclear supply: unexplained drops in nuclear output")
     st.info("No nuclear supply replay has been published (`gridcast publish-supply-replay`).")
     st.stop()
-st.info(
-    "**Why a separate supply detector?** Demand alerts catch unexpected consumption surges or "
-    "drops, but they do not reveal when France's nuclear fleet suddenly under-produces. This "
-    "detector models expected nuclear generation from online reactor capacity and residual demand "
-    "(consumption minus wind and solar), flagging weekday shortfalls that stand out from normal "
-    "operations — such as strikes, summer river-temperature limits, or rapid reactor shutdowns.",
-    icon=":material/bolt:",
+st.subheader(
+    f"Nuclear supply: {len(sup)} unexplained drops in nuclear output, "
+    f"{sup['first_day'].min():%Y} to {sup['last_day'].max():%Y}"
+)
+st.markdown(
+    "A demand forecast cannot see the supply side. A second detector asks whether the "
+    "nuclear fleet produced what it should have, given the reactors online and the demand "
+    "left after wind and solar. A strike or a wave of shutdowns shows up here, not above. "
+    "**Select a row** to see it below."
 )
 st.caption(
     f"The hourly supply detector (ADR-0014, `{sup_meta.get('version')}`) replayed on "
@@ -420,8 +514,7 @@ st.caption(
     "(consumption - wind - solar), refitted on the previous 28 days. A day is flagged when "
     f"the 6-hour mean shortfall reaches {sup_meta.get('k')} robust standard deviations "
     "(z <= -4.5); flagged days less than 36 h apart are one incident. Weekends, holidays and "
-    "24 Dec - 2 Jan are not scored. Causes are likely, not labelled. **Select a row** to "
-    "see it below."
+    "24 Dec - 2 Jan are not scored. Causes are likely, not labelled."
 )
 st.session_state.setdefault("bt_supply_pick", sup.loc[0, "incident_id"])
 
@@ -492,7 +585,7 @@ out_chart = (
         color=alt.Color(
             "series:N",
             title=None,
-            legend=alt.Legend(orient="bottom"),
+            legend=alt.Legend(orient="bottom", labelLimit=320),
             scale=alt.Scale(domain=["nuclear output", "expected"], range=["#8c8c8c", "#4c78a8"]),
         ),
         strokeDash=alt.condition(
